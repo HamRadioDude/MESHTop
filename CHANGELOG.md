@@ -2,6 +2,11 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## Unreleased
+- **MESHtop on Linux and Raspberry Pi** (new build target, in `linux/`; see `linux/README.md`): the panel's own
+  code in a desktop window, or full screen at boot on a Raspberry Pi with an HDMI or DSI touch screen. Your
+  companion radio connects by USB (companion USB firmware). Nothing changes for the panel.
+
 ## 3.1.4
 - **Chats saved on the SD card** (setting: "Keep my chats on the SD card", on by default). Messages you send and
   receive through your radio are kept in `/scopething/chats/`, one file per radio, and put back after a restart

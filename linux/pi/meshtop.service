@@ -1,0 +1,33 @@
+# MESHtop as a kiosk on a Raspberry Pi (or any Linux box with no desktop): draws straight to the screen
+# through KMS/DRM, starts at boot, and is started again whenever it stops. Installed by install.sh.
+# Logs:  journalctl -u meshtop -f        Stop for now:  sudo systemctl stop meshtop
+[Unit]
+Description=MESHtop MeshCore desk panel
+After=systemd-user-sessions.service network.target
+# Never give up restarting: a panel that stays dark after a bad minute is worse than one that retries.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Its own account, with the screen (video, render) and touch (input) and nothing else. install.sh puts
+# the account in those groups; they're not listed here, because a group the system lacks would stop
+# the service from starting at all.
+User=meshtop
+# /var/lib/meshtop: settings, chats, saved map tiles. systemd creates it, owned by meshtop.
+StateDirectory=meshtop
+WorkingDirectory=/var/lib/meshtop
+Environment=MESHTOP_DATA=/var/lib/meshtop
+Environment=SDL_VIDEODRIVER=kmsdrm
+# The launcher reads /boot/firmware/meshtop.conf (rotation etc.), then runs /opt/meshtop/meshtop.
+ExecStart=/opt/meshtop/meshtop-launch
+# "Restart" on the settings page exits with code 3, a clean quit with 0: start again either way.
+Restart=always
+RestartSec=2
+# It needs no more than this: can't gain privileges, can't write outside /var/lib/meshtop, can't read /home.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
