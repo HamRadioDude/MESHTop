@@ -18,9 +18,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import readline from "node:readline/promises";
 import { Compression, Reader, TileType, coalesce, decompress, fileReader, hashOf, inMemory, tileId, writePmtiles } from "./pmtiles.mjs";
 
-const VERSION = "1.0";
+const VERSION = "1.1";
 const UA = `MESHtop-map-pack/${VERSION}`;
 const ASSETS = "https://protomaps.github.io/basemaps-assets";                         // fonts and icons
 const ASSETS_MIRROR = "https://raw.githubusercontent.com/protomaps/basemaps-assets/main";  // the same files on GitHub
@@ -49,6 +50,8 @@ Look and output:
   --lang <code>           label language, e.g. en, es, de (default en)
 
 Other:
+  --ask                   ask where and how far (place name or zip, then miles), show the size, then make it.
+                          The "make-my-map-pack" scripts run this.
   --dry-run               show the tile count, sizes and the download, then stop
   --source <url|file>     map data: a Protomaps v4 .pmtiles URL or file (default: newest daily build)
   --assets <url|folder>   fonts and icons (default: Protomaps' basemaps-assets, from GitHub)
@@ -70,7 +73,7 @@ function die(msg) {
 function parseArgs(argv) {
   const o = {
     name: "chicago", center: [41.8781, -87.6298], radius: 90, bbox: null, zoom: [6, 14], style: "light", format: "pmtiles",
-    out: "card", lang: "en", dryRun: false, source: null, assets: null, work: ".map-work",
+    out: "card", lang: "en", ask: false, dryRun: false, source: null, assets: null, work: ".map-work",
     jobs: Math.max(1, Math.min(4, Math.floor((os.availableParallelism?.() ?? os.cpus().length) / 2))),
   };
   for (let i = 0; i < argv.length; i++) {
@@ -103,6 +106,7 @@ function parseArgs(argv) {
       case "--format": o.format = val(); break;
       case "--out": o.out = val(); break;
       case "--lang": o.lang = val(); break;
+      case "--ask": o.ask = true; break;
       case "--dry-run": o.dryRun = true; break;
       case "--source": o.source = val(); break;
       case "--assets": o.assets = val(); break;
@@ -125,6 +129,85 @@ function parseArgs(argv) {
     if (!(w < e && s < n && w >= -180 && e <= 180 && s >= -85 && n <= 85)) die("--bbox: west,south,east,north in degrees");
   }
   return o;
+}
+
+// ------------------------------------------------------------------ --ask: where and how far, in plain questions
+const NOMINATIM = "https://nominatim.openstreetmap.org/search";
+let rl = null;
+const ask = async (q) => {
+  rl ??= readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return (await rl.question(q)).trim();
+  } catch {
+    console.log("\nNo answer, so nothing was made. Run it again any time.");
+    process.exit(0);
+  }
+};
+const yes = async (q, dflt = true) => {
+  const a = (await ask(`${q} ${dflt ? "[Y/n]" : "[y/N]"} `)).toLowerCase();
+  return a ? a.startsWith("y") : dflt;
+};
+// One lookup per answer (OpenStreetMap's Nominatim allows light use like this; it is not used in bulk).
+async function findPlace(q) {
+  const url = `${NOMINATIM}?format=json&limit=1&q=${encodeURIComponent(q)}`;
+  let res;
+  try {
+    res = await fetch(url, { headers: { "User-Agent": `${UA} (+https://github.com/HamRadioDude/MESHTop)` } });
+  } catch {
+    return { error: "couldn't reach the place lookup (no internet?)" };
+  }
+  if (!res.ok) return { error: `the place lookup answered ${res.status}` };
+  const j = await res.json().catch(() => []);
+  if (!Array.isArray(j) || !j.length) return null;
+  const lat = Number(j[0].lat), lon = Number(j[0].lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  return { lat, lon, label: j[0].display_name || q };
+}
+const slug = (t) =>
+  t.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "my-area";
+async function askArea(o) {
+  console.log(`MESHtop map pack maker ${VERSION}: maps for your panel's memory card\n`);
+  for (;;) {
+    const q = await ask('Where do you want maps for? Type a city, a zip code or "lat, lon"\n  (for example: Eugene, OR   or   97401 USA   or   44.05, -123.09): ');
+    if (!q) continue;
+    const ll = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/.exec(q);
+    let place;
+    if (ll) place = { lat: Number(ll[1]), lon: Number(ll[2]), label: q };
+    else {
+      process.stdout.write("  Looking it up...\n");
+      place = await findPlace(q);
+      if (place?.error) {
+        console.log(`  Sorry, ${place.error}. Check the internet connection, or type it as "lat, lon".\n`);
+        continue;
+      }
+      if (!place) {
+        console.log("  Couldn't find that. Try adding the state or country, e.g. \"Eugene, Oregon\".\n");
+        continue;
+      }
+    }
+    if (Math.abs(place.lat) > 84 || Math.abs(place.lon) > 180) {
+      console.log("  That's not a place on the map. Try again.\n");
+      continue;
+    }
+    console.log(`  Found: ${place.label}  (${place.lat.toFixed(4)}, ${place.lon.toFixed(4)})`);
+    if (!(await yes("  Is that the right place?"))) {
+      console.log("");
+      continue;
+    }
+    o.center = [place.lat, place.lon];
+    o.name = slug(ll ? `area-${place.lat.toFixed(2)}-${place.lon.toFixed(2)}` : place.label.split(",")[0]);
+    break;
+  }
+  for (;;) {
+    const a = await ask("\nHow many miles around it? Match your panel's Radius or a bit more [40]: ");
+    const r = a ? Number(a) : 40;
+    if (r > 0 && r <= 300) {
+      o.radius = r;
+      break;
+    }
+    console.log("  A number of miles from 1 to 300, please.");
+  }
+  console.log("");
 }
 
 // ------------------------------------------------------------------ tile maths (Web Mercator, OSM tile numbering)
@@ -551,17 +634,30 @@ const dur = (s) => (s < 90 ? `${Math.ceil(s)} s` : s < 5400 ? `${Math.round(s / 
 // ------------------------------------------------------------------ main
 async function main() {
   const o = parseArgs(process.argv.slice(2));
+  if (o.ask) await askArea(o);
   const region = regionBox(o);
   const plan = [];
   for (let z = o.zoom[0]; z <= o.zoom[1]; z++) plan.push(tileRange(region, z));
   const total = plan.reduce((s, r) => s + r.count, 0);
   const where = o.bbox ? `the box ${region.map((v) => v.toFixed(4)).join(", ")}`
                        : `${+o.radius.toFixed(1)} miles each way around ${o.center[0]}, ${o.center[1]}`;
-  console.log(`MESHtop map pack maker ${VERSION}\n\n"${o.name}": ${where}`);
+  console.log(o.ask ? `"${o.name}": ${where}` : `MESHtop map pack maker ${VERSION}\n\n"${o.name}": ${where}`);
   console.log(`Zoom ${o.zoom[0]}-${o.zoom[1]}: ${fmt(total)} tiles (${plan.map((r) => `z${r.z} ${fmt(r.count)}`).join(", ")})`);
   console.log(`Style ${o.style}, ${o.format === "both" ? "a pack and folders" : o.format === "folders" ? "folders" : "one pack file"}, ` +
               `about ${mb(total * 11000)}-${mb(total * 22000)} on the card`);
   if (total > 400000) die(`${fmt(total)} tiles is too many to draw sensibly. Make the area smaller or the top zoom lower.`);
+  if (o.ask) {
+    // drawing speed seen so far: roughly 15 to 60 tiles a second, depending on the computer
+    console.log(`Drawing takes roughly ${dur(total / 60)} to ${dur(total / 15)}, after a download of the map data.`);
+    const ok = await yes("\nMake it now?");
+    rl?.close();
+    rl = null;
+    if (!ok) {
+      console.log("Nothing made. Run it again any time.");
+      return;
+    }
+    console.log("");
+  }
 
   if (!o.dryRun) await loadRenderer();  // a missing "npm install" shows up now, not after the download
   const src = await openSource(o);

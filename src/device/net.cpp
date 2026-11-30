@@ -23,6 +23,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 
+#include <sys/time.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -31,6 +33,8 @@
 #include <mutex>
 
 #include "web.h"
+#include "limits.h"
+#include "net_int.h"
 #include "core/tiles.h"
 
 extern const uint8_t ca_bundle_start[] asm("_binary_data_x509_crt_bundle_start");
@@ -42,21 +46,21 @@ extern const uint8_t ca_bundle_end[] asm("_binary_data_x509_crt_bundle_end");
 
 namespace net {
 
-static const char *UA = "MESHtop/" SCOPETHING_VERSION " (CrowPanel; +https://github.com/HamRadioDude/ScopeThing)";
+const char *UA = "MESHtop/" SCOPETHING_VERSION " (CrowPanel; +https://github.com/HamRadioDude/MESHTop)";
 static const char *PORTAL_SSID = "MESHtop-Setup";
 
-static QueueHandle_t evQ, rqQ, sdQ;
+QueueHandle_t evQ, rqQ, sdQ;
 static std::atomic<uint8_t> connState{st::CONN_WAIT};
 static std::atomic<bool> clockOk{false};
-static std::atomic<uint32_t> tileGen{1};
+std::atomic<uint32_t> tileGen{1};
 static std::mutex msgMtx;
 static std::string msg = "Starting";
 
-static store::DeviceCfg cfg;
+store::DeviceCfg cfg;
 static WiFiManager wm;
 static WebSocketsClient ws;
-static NetworkClientSecure tlsApi, tlsTile;
-static NetworkClient plainApi, plainTile;
+NetworkClientSecure tlsApi, tlsTile;
+NetworkClient plainApi, plainTile;
 
 static void setStatus(st::ConnState s, const std::string &m) {
   connState = s;
@@ -69,16 +73,26 @@ std::string connMsg() {
   return msg;
 }
 bool timeValid() { return clockOk; }
+// No internet time yet (no Wi-Fi, radio only): take the clock from your MeshCore radio. Internet time still
+// corrects it later if Wi-Fi comes up.
+bool setTimeFromRadio(uint32_t t) {
+  if (clockOk || t < 1735689600u) return false;  // already set, or the radio's clock isn't set either
+  struct timeval tv = {(time_t)t, 0};
+  settimeofday(&tv, nullptr);
+  clockOk = true;
+  Serial.printf("[clock] set from your radio: %u\n", (unsigned)t);
+  return true;
+}
 static std::atomic<int> wifiBusyN{0};
 struct WifiBusy {
   WifiBusy() { wifiBusyN++; }
   ~WifiBusy() { wifiBusyN--; }
 };
 bool wifiBusy() { return wifiBusyN.load() > 0; }
-static std::atomic<bool> sdOkPub{false};
-static std::mutex sdInfoMtx;
+std::atomic<bool> sdOkPub{false};
+std::mutex sdInfoMtx;
 // STATUS "Map card" line (the net task writes it, the UI reads it)
-static std::string sdInfo = "Looking for a card...";
+std::string sdInfo = "Looking for a card...";
 std::string netInfo() {
   if (WiFi.status() != WL_CONNECTED) return "Wi-Fi not connected";
   char b[96];
@@ -96,7 +110,7 @@ std::string settingsUrl() {
 
 // Queues are created on first use, so callers never depend on start() having run first
 // (the UI asks for map tiles while it is still being built).
-static void ensureQueues() {
+void ensureQueues() {
   static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
   if (evQ && rqQ && sdQ) return;
   QueueHandle_t e = xQueueCreate(96, sizeof(Event *)), r = xQueueCreate(96, sizeof(Req *)), t = xQueueCreate(96, sizeof(Req *));
@@ -113,7 +127,7 @@ static void ensureQueues() {
 void post(Event *e) {
   ensureQueues();
   if (xQueueSend(evQ, &e, e->type == EV_PACKET ? 0 : pdMS_TO_TICKS(200)) != pdTRUE) {
-    if (e->pix) heap_caps_free(e->pix);
+    if (e->pix) tilePixGive(e->pix);
     delete e;
   }
 }
@@ -222,18 +236,45 @@ static std::string base() {
 
 // Response bodies are downloaded whole into PSRAM by HTTPClient (which handles Content-Length,
 // chunked and close-delimited replies), then parsed from memory.
+// A plain PSRAM buffer that grows by asking for a bigger block and gives up cleanly when it can't get one
+// (the vector it replaces aborted). No heap-size checks: those walk all of PSRAM and starve the display.
+struct PBuf {
+  char *p = nullptr;
+  size_t n = 0, cap = 0;
+  ~PBuf() { heap_caps_free(p); }
+  char *data() const { return p; }
+  size_t size() const { return n; }
+  bool empty() const { return n == 0; }
+  bool reserve(size_t c) {
+    if (c <= cap) return true;
+    char *q = (char *)heap_caps_malloc(c, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // PSRAM only, never internal RAM
+    if (!q) return false;
+    if (n) memcpy(q, p, n);
+    heap_caps_free(p);
+    p = q;
+    cap = c;
+    return true;
+  }
+};
+
 class PsramSink : public Stream {
  public:
-  std::vector<char, st::ExtAlloc<char>> buf;
+  PBuf buf;
   size_t cap = 6 * 1024 * 1024;
-  bool overflow = false;
+  bool overflow = false, noMem = false;
   size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t *d, size_t n) override {
     if (buf.size() + n > cap) {
       overflow = true;
       return 0;
     }
-    buf.insert(buf.end(), (const char *)d, (const char *)d + n);
+    if (buf.size() + n > buf.cap && !buf.reserve(std::min(cap, std::max(buf.cap * 2, buf.size() + n)))) {
+      overflow = true;  // no room in PSRAM for this reply: give up on it instead of crashing
+      noMem = true;
+      return 0;
+    }
+    memcpy(buf.p + buf.n, d, n);
+    buf.n += n;
     return n;
   }
   int available() override { return 0; }
@@ -241,45 +282,15 @@ class PsramSink : public Stream {
   int peek() override { return -1; }
 };
 
-// Read the response body ourselves instead of HTTPClient::writeToStream(): that loop spins on the TLS
-// socket without ever yielding, and on a slow transfer it starved the idle task long enough for the
-// task watchdog to reboot the panel (v2.1.29). We ask for HTTP/1.0 so the body is never chunked: it
-// ends at Content-Length, or when the server closes the connection.
-template <class Sink>
-static int readBody(HTTPClient &http, Sink &sink, int len, int timeoutMs) {
-  NetworkClient *s = http.getStreamPtr();
-  if (!s) return -1;
-  static uint8_t *tmp = (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!tmp) return -1;
-  uint32_t last = millis();
-  size_t sinceYield = 0;
-  while (true) {
-    int a = s->available();
-    if (a > 0) {
-      int r = s->read(tmp, std::min(a, 4096));
-      if (r > 0) {
-        if (sink.write(tmp, r) != (size_t)r) return -3;  // too big
-        last = millis();
-        sinceYield += r;
-        if (len > 0 && (int)sink.buf.size() >= len) break;
-        if (sinceYield >= 16 * 1024) {  // let other tasks (and the idle task) run on long downloads
-          sinceYield = 0;
-          vTaskDelay(1);
-        }
-        continue;
-      }
-    }
-    if (!s->connected()) break;
-    if (millis() - last > (uint32_t)timeoutMs) return -11;  // stalled
-    vTaskDelay(pdMS_TO_TICKS(2));
-  }
-  return (int)sink.buf.size();
-}
+// readBody() (reads a reply without starving the other tasks) is in net_int.h: net_card.cpp uses it too.
 
 static int getJson(const std::string &url, JsonDocument &doc, const JsonDocument *filter, int timeoutMs = 15000) {
   if (coreScopeOff() && url.rfind(base(), 0) == 0) return -100;  // radio only: CoreScope stays untouched
   HTTPClient http;
   bool tls = url.rfind("https", 0) == 0;
+  // Each secure connection holds ~40 KB of internal RAM. With the live feed open too, a kept-alive tile
+  // connection plus this one left Wi-Fi with almost nothing (seen: 288 bytes, then a freeze). Close it first.
+  if (tls && tlsTile.connected()) tlsTile.stop();
   if (tls) tlsApi.setCACertBundle(ca_bundle_start, ca_bundle_end - ca_bundle_start);
   http.setReuse(false);
   if (!http.begin(tls ? (NetworkClient &)tlsApi : plainApi, url.c_str())) return -1;
@@ -294,7 +305,8 @@ static int getJson(const std::string &url, JsonDocument &doc, const JsonDocument
   if (code == 200) {
     PsramSink sink;
     int len = http.getSize();
-    sink.buf.reserve(len > 0 && len < (int)sink.cap ? len + 1 : 64 * 1024);
+    size_t first = len > 0 && len < (int)sink.cap ? len + 1 : 64 * 1024;
+    if (!sink.buf.reserve(first)) sink.buf.reserve(64 * 1024);  // grows as it can
     int got = readBody(http, sink, len, timeoutMs);
     DeserializationError err = DeserializationError::EmptyInput;
     if (!sink.buf.empty())
@@ -312,7 +324,7 @@ static int getJson(const std::string &url, JsonDocument &doc, const JsonDocument
           if ((unsigned char)head[i] < 32) head[i] = '.';
         Serial.printf("[http] starts: %s\n", head);
       }
-      code = sink.overflow ? -3 : -2;
+      code = sink.noMem ? -30 : sink.overflow ? -3 : -2;  // -30: not enough memory for this reply
     }
   }
   http.end();
@@ -428,8 +440,29 @@ static void onWsText(const uint8_t *payload, size_t len) {
 }
 
 // ================================================================ CoreScope REST
+// A background refresh (the hourly one, while the live feed is up) leaves the top bar alone: the feed is
+// still live, and a failed refresh just keeps the node list we have.
+static bool dirQuiet = false;
+static void dirStatus(st::ConnState c, const std::string &m) {
+  if (!dirQuiet) setStatus(c, m);
+  else Serial.printf("[corescope] background refresh: %s\n", m.c_str());
+}
+// Your area's centre, once looked up. The node list keeps nodes within your radius plus a margin (and nodes with
+// no location, which paths still need): a big regional CoreScope can list thousands of nodes far beyond your map.
+static bool haveCenter = false;
+static st::LatLon centerLL;
+using lim::KEEP_MARGIN_MI;
+using lim::NODE_PAGE;
+static bool keepNode(const RawNode &n, const std::vector<std::string> &mine) {
+  if (!haveCenter || !n.hasLoc) return true;
+  if (st::milesBetween(centerLL, {n.lat, n.lon}) <= cfg.s.radiusMi + KEEP_MARGIN_MI) return true;
+  for (auto &k : mine)
+    if (k == n.key) return true;  // one of My Nodes, wherever it is
+  return false;
+}
+
 static bool loadDirectory() {
-  setStatus(st::CONN_WAIT, "Loading observers...");
+  dirStatus(st::CONN_WAIT, "Loading observers...");
   {
     PDoc f, doc;
     JsonObject o = f["observers"][0].to<JsonObject>();
@@ -438,12 +471,15 @@ static bool loadDirectory() {
     if (code != 200) {
       char tlsErr[100] = "";
       tlsApi.lastError(tlsErr, sizeof tlsErr);
-      Serial.printf("[corescope] %s/api/observers -> %d  tls: %s  internal free %u (largest %u)\n", base().c_str(), code, tlsErr,
-                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-      std::string why = code == 404 ? "server says not found - check the address" : code > 0 ? "server error " + std::to_string(code)
-                        : code == -2 ? "reply couldn't be read" : code == -3 ? "reply too big" : "no connection (secure connection failed)";
+      if (code > 0) tlsErr[0] = 0;  // the server answered: the connection itself was fine
+      Serial.printf("[corescope] %s/api/observers -> %d%s%s  internal free %u (largest %u)\n", base().c_str(), code, tlsErr[0] ? "  tls: " : "",
+                    tlsErr, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+      std::string why = code == 404 ? "CoreScope says not found - check the server address"
+                        : (code == 502 || code == 503 || code == 504) ? "CoreScope server not answering (" + std::to_string(code) + ")"
+                        : code > 0 ? "CoreScope server error " + std::to_string(code)
+                        : code == -2 ? "CoreScope's reply couldn't be read" : code == -3 ? "CoreScope's reply was too big" : code == -30 ? "not enough memory for CoreScope's reply" : "can't reach CoreScope";
       if (code < 0 && tlsErr[0]) why += std::string(" - ") + tlsErr;
-      setStatus(st::CONN_ERR, "Server: " + why);
+      dirStatus(st::CONN_ERR, why);
       return false;
     }
     Event *e = new Event();
@@ -470,14 +506,17 @@ static bool loadDirectory() {
   f["hasMore"] = true;
   f["has_more"] = true;  // CoreScope's actual field name
   f["total"] = true;
-  int total = 0;
-  for (int offset = 0, page = 0; page < 40; page++) {
-    setStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
+  int total = 0, kept = 0;
+  std::vector<std::string> mine;
+  for (auto &m : store::listsSnapshot().myNodes) mine.push_back(m.first);
+  for (int offset = 0, page = 0; page < 100; page++) {
+    dirStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
     PDoc doc;
-    int code = getJsonRetry(base() + "/api/nodes?limit=500&offset=" + std::to_string(offset), doc, &f, 25000);
+    int code = getJsonRetry(base() + "/api/nodes?limit=" + std::to_string(NODE_PAGE) + "&offset=" + std::to_string(offset), doc, &f, 25000);
+    int got = 0;
     if (code != 200) {
       if (total == 0) {
-        setStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
+        dirStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
         return false;
       }
       break;
@@ -486,18 +525,22 @@ static bool loadDirectory() {
     e->type = EV_NODES;
     for (JsonObjectConst o : doc["nodes"].as<JsonArrayConst>()) {
       RawNode n = rawNode(o);
-      if (!n.key.empty()) e->nodes.push_back(std::move(n));
-      if ((e->nodes.size() & 63) == 0) vTaskDelay(1);  // let the UI run between chunks
+      if (!n.key.empty()) {
+        got++;
+        if (keepNode(n, mine)) e->nodes.push_back(std::move(n));
+      }
+      if ((got & 63) == 0) vTaskDelay(1);  // let the UI run between chunks
     }
-    int got = (int)e->nodes.size();
     total += got;
+    kept += (int)e->nodes.size();
     post(e);
     offset += got;
     bool more = (doc["has_more"] | false) || (doc["hasMore"] | false);
-    Serial.printf("[nodes] page %d: %d nodes (total %d, more=%d)  internal free %u (lowest %u)\n", page, got, total, more,
+    Serial.printf("[nodes] page %d: %d nodes (total %d, kept %d near you, more=%d)  internal free %u (lowest %u)\n", page, got, total, kept, more,
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     if (!more || got == 0) break;
     ws.loop();
+    web::loop();
   }
   Event *e = new Event();
   e->type = EV_DIR_DONE;
@@ -505,7 +548,7 @@ static bool loadDirectory() {
   return true;
 }
 
-static void geocode() {
+static bool geocode() {
   Event *e = new Event();
   e->type = EV_CENTER;
   e->text = cfg.s.area;
@@ -552,7 +595,13 @@ static void geocode() {
       }
     }
   }
+  bool ok = e->ok;
+  if (ok) {
+    centerLL = {e->lat, e->lon};
+    haveCenter = true;
+  }
   post(e);
+  return ok;
 }
 
 static void doChannels() {
@@ -671,383 +720,21 @@ static void doSearch(const std::string &q) {
   post(e);
 }
 
-// ================================================================ SD card tile cache (offline maps)
-static SPIClass sdSpi(FSPI);
-static std::atomic<bool> sdOk{false};
-static uint32_t sdTiles = 0;
-// Where tiles live on the card, the same places WadaMesh reads (so one card serves both):
-//   /maps/<name>/<name>.pmtiles   one-file packs (PNG or JPEG tiles)
-//   /maps/osm/z/x/y.png           the shared folder library; downloaded tiles are saved here too
-//   /tiles/z/x/y.jpg (or .png)    WadaMesh's own folder
-//   /scopething/tiles/osm/...     this panel's cache before v3.0.6 (still read)
-static std::vector<st::PmTiles *> packs;
-static std::atomic<bool> hasMapsOsm{false};
-static bool hasTilesDir = false, hasOldCache = false;
-static std::atomic<bool> sdChecked{false};  // the card has been looked for (mounted or not)
-static uint64_t sdFreeBytes = 0;
-static void sdSummary() {
-  char b[200];
-  int n = snprintf(b, sizeof b, "%.1f GB free", sdFreeBytes / 1e9);
-  for (size_t i = 0; i < packs.size() && n < (int)sizeof b - 48; i++)
-    n += snprintf(b + n, sizeof b - n, "  |  map pack %s (zoom %d-%d)", packs[i]->name.c_str(), packs[i]->minZoom, packs[i]->maxZoom);
-  if (packs.empty() && !hasMapsOsm && !hasTilesDir) n += snprintf(b + n, sizeof b - n, "  |  no map packs; maps you look at are kept");
-  else if (hasMapsOsm || hasTilesDir) n += snprintf(b + n, sizeof b - n, "  |  map folders: %s%s%s", hasMapsOsm ? "maps/osm" : "",
-                                                    hasMapsOsm && hasTilesDir ? ", " : "", hasTilesDir ? "tiles" : "");
-  if (sdTiles) snprintf(b + n, sizeof b - n, "  |  %u tiles saved since start", (unsigned)sdTiles);
-  std::lock_guard<std::mutex> g(sdInfoMtx);
-  sdInfo = b;
-}
-static void sdFree() {  // through ESP-IDF, which knows FAT32 and exFAT alike
-  uint64_t total = 0, freeB = 0;
-  if (esp_vfs_fat_info("/sd", &total, &freeB) == ESP_OK) sdFreeBytes = freeB;
-}
-static void sdFindPacks() {
-  File maps = SD.open("/maps");
-  if (!maps || !maps.isDirectory()) return;
-  for (File d = maps.openNextFile(); d && packs.size() < 3; d = maps.openNextFile()) {
-    if (!d.isDirectory()) continue;
-    std::string name = d.name();
-    size_t slash = name.rfind('/');
-    if (slash != std::string::npos) name = name.substr(slash + 1);
-    std::string path = "/maps/" + name + "/" + name + ".pmtiles";
-    if (!SD.exists(path.c_str())) continue;
-    File *f = new File(SD.open(path.c_str(), FILE_READ));
-    if (!*f) {
-      delete f;
-      continue;
-    }
-    auto *pm = new st::PmTiles();
-    pm->name = name;
-    pm->read = [f](uint64_t off, uint32_t len, uint8_t *dst) {  // the first 2 GB of a file (ESP-IDF's file offsets are 32-bit signed)
-      if (off + len > 0x7FFFFFFFull || !f->seek((uint32_t)off)) return false;
-      return f->read(dst, len) == len;
-    };
-    if (pm->open()) {
-      packs.push_back(pm);
-      Serial.printf("[sd] pack %s: z%d-%d, %llu tiles, %s, %llu MB%s\n", name.c_str(), pm->minZoom, pm->maxZoom, (unsigned long long)pm->tiles,
-                    pm->tileType == 3 ? "JPEG" : "PNG", (unsigned long long)(pm->bytes >> 20),
-                    pm->bytes > 0x7FFFFFFFull ? " - over 2 GB: tiles past 2 GB can't be read, split it into smaller packs" : "");
-    } else {
-      Serial.printf("[sd] %s: can't use it (%s)\n", path.c_str(), pm->error.c_str());
-      f->close();
-      delete f;
-      delete pm;
-    }
-  }
-}
-static void sdBegin() {
-  // CrowPanel Advance 7" microSD: SCK 5, MISO 4, MOSI 6, CS 0 (Elecrow lesson 4). On V1.3 and later the
-  // card only works with the switches on the back set to TF card (S1 = 1, S0 = 1).
-  if (!sdSpi.begin(5, 4, 6, 0)) return;
-  if (!SD.begin(0, sdSpi, 40000000, "/sd", 8)) {  // up to 8 open files: packs stay open
-    sdSpi.end();
-    Serial.println("[sd] no card, or it isn't FAT32 / exFAT, or the switches on the back aren't set to TF card");
-    std::lock_guard<std::mutex> g(sdInfoMtx);
-    sdInfo = "No card found. It needs to be FAT32 or exFAT, with the switches on the back set to TF card.";
-    return;
-  }
-  sdOk = true;
-  sdOkPub = true;
-  hasMapsOsm = SD.exists("/maps/osm");
-  hasTilesDir = SD.exists("/tiles");
-  hasOldCache = SD.exists("/scopething/tiles/osm");
-  sdFindPacks();
-  sdFree();
-  sdSummary();
-  Serial.printf("[sd] card mounted (%s), %llu MB, %llu MB free; tile folders:%s%s%s\n", SD.cardType() == CARD_SDHC ? "SDHC/SDXC" : "SD",
-                SD.cardSize() / (1024 * 1024), sdFreeBytes / (1024 * 1024), hasMapsOsm ? " maps/osm" : "", hasTilesDir ? " tiles" : "",
-                hasOldCache ? " scopething (old cache)" : "");
-}
-static std::string tilePath(const std::string &style, int z, int x, int y) {
-  char b[96];
-  snprintf(b, sizeof b, "/scopething/tiles/%s/%d/%d/%d.png", style.c_str(), z, x, y);
-  return b;
-}
-static bool sdRead(const std::string &path, std::vector<uint8_t> &out) {
-  if (!sdOk) return false;
-  File f = SD.open(path.c_str(), FILE_READ);
-  if (!f) return false;
-  size_t n = f.size();
-  if (n == 0 || n > 400000) {
-    f.close();
-    return false;
-  }
-  out.resize(n);
-  size_t got = f.read(out.data(), n);
-  f.close();
-  return got == n;
-}
-static void sdWrite(const std::string &path, const std::vector<uint8_t> &data) {
-  if (!sdOk || data.empty()) return;
-  // create the folders one level at a time
-  for (size_t i = 1; i < path.size(); i++)
-    if (path[i] == '/') {
-      std::string d = path.substr(0, i);
-      if (!SD.exists(d.c_str())) SD.mkdir(d.c_str());
-    }
-  File f = SD.open(path.c_str(), FILE_WRITE);
-  if (!f) return;
-  f.write(data.data(), data.size());
-  f.close();
-  sdTiles++;
-  sdFreeBytes = sdFreeBytes > data.size() ? sdFreeBytes - data.size() : 0;
-  if (sdTiles % 25 == 1) sdSummary();
-}
-bool sdReady() { return sdOk; }
-
-bool sdReadTail(const std::string &path, size_t maxBytes, std::string &out) {
-  out.clear();
-  if (!sdOk) return false;
-  File f = SD.open(path.c_str(), FILE_READ);
-  if (!f) return false;
-  size_t n = f.size(), from = n > maxBytes ? n - maxBytes : 0;
-  f.seek(from);
-  out.resize(n - from);
-  size_t got = f.read((uint8_t *)out.data(), out.size());
-  f.close();
-  out.resize(got);
-  if (from) {  // start at a whole line
-    size_t nl = out.find('\n');
-    out.erase(0, nl == std::string::npos ? out.size() : nl + 1);
-  }
-  return true;
-}
-std::vector<std::string> sdListFiles(const std::string &dir) {
-  std::vector<std::string> out;
-  if (!sdOk) return out;
-  File d = SD.open(dir.c_str());
-  if (!d || !d.isDirectory()) return out;
-  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
-    if (!f.isDirectory()) out.push_back(f.name());
-    f.close();
-  }
-  return out;
-}
-static void sdAppend(const std::string &path, const std::string &line) {
-  if (!sdOk || line.empty()) return;
-  for (size_t i = 1; i < path.size(); i++)
-    if (path[i] == '/') {
-      std::string d = path.substr(0, i);
-      if (!SD.exists(d.c_str())) SD.mkdir(d.c_str());
-    }
-  File f = SD.open(path.c_str(), FILE_APPEND);
-  if (!f) return;
-  f.write((const uint8_t *)line.data(), line.size());
-  f.close();
-}
-
-// ================================================================ tiles
-class MemStream : public Stream {
- public:
-  std::vector<uint8_t, std::allocator<uint8_t>> buf;
-  size_t write(uint8_t c) override {
-    if (buf.size() < 400000) buf.push_back(c);
-    return 1;
-  }
-  size_t write(const uint8_t *b, size_t n) override {
-    if (buf.size() + n < 400000) buf.insert(buf.end(), b, b + n);
-    return n;
-  }
-  int available() override { return 0; }
-  int read() override { return -1; }
-  int peek() override { return -1; }
-  void flush() override {}
-};
-
-// PNG or JPEG -> RGB565 for the map (st::decodeTileRGB in core/tiles.cpp), darkened for the dark theme
-static uint16_t *decodeTile(const std::vector<uint8_t> &data, bool invert) {
-  // one buffer per call: the card worker and the network task both decode
-  struct Buf {
-    uint8_t *p = (uint8_t *)heap_caps_malloc(256 * 256 * 3, MALLOC_CAP_SPIRAM);
-    ~Buf() { heap_caps_free(p); }
-  } b;
-  uint8_t *rgb = b.p;
-  if (!rgb || data.empty() || !st::decodeTileRGB(data.data(), data.size(), rgb)) return nullptr;
-  if (invert && st::tileBrightness(rgb) < 100) invert = false;  // drawn dark already (a CARTO-dark pack, say)
-  uint16_t *pix = (uint16_t *)heap_caps_malloc(256 * 256 * 2, MALLOC_CAP_SPIRAM);
-  if (!pix) return nullptr;
-  for (int i = 0; i < 256 * 256; i++) {
-    int R = rgb[i * 3], G = rgb[i * 3 + 1], B = rgb[i * 3 + 2];
-    if (invert) {
-      // flip lightness, keep hue, then darken: OSM becomes a dark map
-      int mx = std::max(R, std::max(G, B)), mn = std::min(R, std::min(G, B));
-      int d = 255 - mx - mn;
-      R = std::min(255, ((R + d) * 150 >> 8) + 4);
-      G = std::min(255, ((G + d) * 155 >> 8) + 6);
-      B = std::min(255, ((B + d) * 170 >> 8) + 10);
-    }
-    pix[i] = (uint16_t)(((R >> 3) << 11) | ((G >> 2) << 5) | (B >> 3));
-  }
-  return pix;
-}
-
-// A tile from the card: packs, then the shared folders (WadaMesh's order: JPEG before PNG in /tiles)
-static bool sdTile(int z, int x, int y, std::vector<uint8_t> &out, const char *&from) {
-  if (!sdOk) return false;
-  for (auto *pm : packs)
-    if (pm->get(z, (uint32_t)x, (uint32_t)y, out)) {
-      from = "pack";
-      return true;
-    }
-  char p[64];
-  if (hasMapsOsm) {
-    snprintf(p, sizeof p, "/maps/osm/%d/%d/%d.png", z, x, y);
-    if (sdRead(p, out)) return (from = "maps/osm", true);
-  }
-  if (hasTilesDir) {
-    snprintf(p, sizeof p, "/tiles/%d/%d/%d.jpg", z, x, y);
-    if (sdRead(p, out)) return (from = "tiles", true);
-    snprintf(p, sizeof p, "/tiles/%d/%d/%d.png", z, x, y);
-    if (sdRead(p, out)) return (from = "tiles", true);
-  }
-  if (hasOldCache && sdRead(tilePath("osm", z, x, y), out)) return (from = "old cache", true);
-  return false;
-}
-
-static std::atomic<bool> hasCarto{false};  // a CARTO key is set (cfg belongs to the network task)
-
-// A tile from the card for this request: CARTO's own saved dark tiles first (when a key is set), then the
-// packs and folders. invert: the tile is a normal light map that must be darkened for night.
-static bool cardTile(const Req &r, std::vector<uint8_t> &png, const char *&from, bool &invert) {
-  bool dark = r.style == "dark";
-  if (dark && hasCarto && sdRead(tilePath("carto", r.z, r.x, r.y), png)) {
-    from = "SD (CARTO)";
-    invert = false;
-    return true;
-  }
-  invert = dark;
-  return sdTile(r.z, r.x, r.y, png, from);
-}
-
-// Decode, hand to the map, log, and keep a downloaded tile on the card.
-static void finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, const char *from, bool invert, int expectLen,
-                       bool carto) {
-  Event *e = new Event();
-  e->type = EV_TILE;
-  e->z = r.z;
-  e->x = r.x;
-  e->y = r.y;
-  e->gen = r.gen;
-  e->style = r.style;
-  e->pix = decodeTile(png, invert);
-  e->ok = e->pix != nullptr;
-  {
-    static std::mutex logMtx;
-    std::lock_guard<std::mutex> g(logMtx);
-    static int logged = 0;
-    static std::string loggedStyle;
-    if (r.style != loggedStyle) {  // day <-> night: log the new style's first tiles too
-      loggedStyle = r.style;
-      logged = 0;
-    }
-    if (logged < 30) {
-      logged++;
-      uint32_t sum = 0;
-      if (e->pix)
-        for (int i = 0; i < 256 * 256; i += 97) sum = sum * 31 + e->pix[i];
-      char cut[48] = "";
-      if (!fromSd && expectLen > 0 && (int)png.size() < expectLen) snprintf(cut, sizeof cut, " (cut short: %d expected)", expectLen);
-      Serial.printf("[tile] %s %d/%d/%d from %s: %u bytes%s, decode %s, sum %08x, starts %02x%02x%02x%02x\n", r.style.c_str(), r.z, r.x, r.y,
-                    from, (unsigned)png.size(), cut, e->ok ? "ok" : "FAILED", (unsigned)sum, png.size() > 3 ? png[0] : 0,
-                    png.size() > 3 ? png[1] : 0, png.size() > 3 ? png[2] : 0, png.size() > 3 ? png[3] : 0);
-    }
-  }
-  bool keep = e->ok && !fromSd;
-  post(e);  // on screen first; saving to the card can wait a moment
-  if (keep) {  // OSM tiles into the shared library (WadaMesh reads it too), CARTO's apart
-    if (carto) sdWrite(tilePath("carto", r.z, r.x, r.y), png);
-    else {
-      char p[64];
-      snprintf(p, sizeof p, "/maps/osm/%d/%d/%d.png", r.z, r.x, r.y);
-      sdWrite(p, png);
-      hasMapsOsm = true;
-    }
-  }
-}
-
-// The network task's part: download what the card didn't have.
-static void doTile(const Req &r, bool online) {
-  if (r.gen != tileGen) return;  // the view moved on
-  bool carto = r.style == "dark" && !cfg.cartoKey.empty();
-  std::vector<uint8_t> png;
-  const char *from = online ? "net" : "nowhere (offline)";
-  bool invert = r.style == "dark" && !carto;
-  bool fromSd = !r.sdTried && cardTile(r, png, from, invert);  // normally the card worker has looked already
-  int expectLen = -1;  // Content-Length of a download, to tell a cut-off download from a bad picture
-  if (!fromSd && online) {
-    char b[200];
-    if (carto) snprintf(b, sizeof b, "https://basemaps.cartocdn.com/rastertiles/dark_all/%d/%d/%d.png?key=%s", r.z, r.x, r.y, cfg.cartoKey.c_str());
-    else snprintf(b, sizeof b, "https://tile.openstreetmap.org/%d/%d/%d.png", r.z, r.x, r.y);
-    HTTPClient http;
-    tlsTile.setCACertBundle(ca_bundle_start, ca_bundle_end - ca_bundle_start);
-    http.setReuse(true);
-    if (http.begin(tlsTile, b)) {
-      http.setUserAgent(UA);
-      http.setTimeout(10000);
-      if (http.GET() == 200) {
-        MemStream ms;
-        ms.buf.reserve(40000);
-        int len = http.getSize();
-        expectLen = len;
-        if (len > 0) readBody(http, ms, len, 10000);  // yields while waiting (see readBody)
-        else http.writeToStream(&ms);                  // chunked reply: let HTTPClient decode it
-        png.swap(ms.buf);
-      }
-      http.end();
-    }
-  }
-  finishTile(r, png, fromSd, from, invert, expectLen, carto);
-}
-
-// The card worker: map tiles from the SD card, on their own task, so they never wait behind a slow
-// CoreScope download or a Wi-Fi reconnect (the map used to show only a grid while the panel said
-// CONNECTING). Tiles the card doesn't have go on to the network task to download.
-static void cardTask(void *) {
-  while (!sdChecked) vTaskDelay(pdMS_TO_TICKS(50));
-  for (;;) {
-    Req *r;
-    if (xQueueReceive(sdQ, &r, portMAX_DELAY) != pdTRUE) continue;
-    if (r->type == RQ_APPEND) {
-      sdAppend(r->a, r->b);
-      delete r;
-      continue;
-    }
-    if (r->type == RQ_READ) {
-      Event *e = new Event();
-      e->type = EV_FILE;
-      e->text = r->a;
-      e->ok = sdReadTail(r->a, 120000, e->blob);
-      post(e);
-      delete r;
-      continue;
-    }
-    if (r->gen != tileGen) {  // the view moved on
-      delete r;
-      continue;
-    }
-    std::vector<uint8_t> png;
-    const char *from = "SD";
-    bool invert = false;
-    if (sdOk && cardTile(*r, png, from, invert)) {
-      finishTile(*r, png, true, from, invert, -1, false);
-      delete r;
-    } else {
-      r->sdTried = true;
-      request(r);  // -> the network task
-    }
-  }
-}
+// The SD card, map tiles and the card worker task are in net_card.cpp.
 
 // ================================================================ WebSocket
 static uint32_t wsLastMsg = 0;
 static bool wsStarted = false;
+static bool wsLive = false;  // the live feed is connected right now
 static void wsEvent(WStype_t type, uint8_t *payload, size_t len) {
   switch (type) {
     case WStype_CONNECTED:
+      wsLive = true;
       wsLastMsg = millis();
       setStatus(st::CONN_LIVE, "Live from " + cfg.s.server.substr(cfg.s.server.find("//") == std::string::npos ? 0 : cfg.s.server.find("//") + 2));
       break;
     case WStype_DISCONNECTED:
+      wsLive = false;
       if (wsStarted) setStatus(st::CONN_WAIT, "Live feed disconnected, retrying...");
       break;
     case WStype_TEXT:
@@ -1282,8 +969,18 @@ static void task(void *) {
   wm.setConfigPortalTimeout(300);  // router down? retry the saved network every 5 minutes
   std::string savedSsid = wm.getWiFiSSID(true).c_str();
   bool portal;
+  // Radio only needs no Wi-Fi: no setup hotspot, no restarts. Join the saved network if there is one; if that
+  // fails, the loop below keeps trying it in the background. STATUS > Wi-Fi sets one up on the screen.
+  bool radioOnlyBoot = coreScopeOff() && !cfg.s.demo;
   wifiBusyN++;  // boot-time join: keep Bluetooth quiet until it's done
-  if (lowTxSaved() && !savedSsid.empty()) {
+  if (radioOnlyBoot) {
+    portal = false;
+    if (!savedSsid.empty()) tryJoin(savedSsid, wm.getWiFiPass(true).c_str(), lowTxSaved(), 20000);
+    Serial.printf("[wifi] radio only: %s\n", savedSsid.empty() ? "no Wi-Fi set up, staying offline"
+                                                   : WiFi.status() == WL_CONNECTED ? "joined the saved network"
+                                                                                    : "saved network not there, trying in the background");
+    if (WiFi.status() != WL_CONNECTED) setStatus(st::CONN_LIVE, "Radio only: no Wi-Fi");
+  } else if (lowTxSaved() && !savedSsid.empty()) {
     portal = !tryJoin(savedSsid, wm.getWiFiPass(true).c_str(), true, 20000);
     if (portal) portal = !wm.autoConnect(PORTAL_SSID);
   } else {
@@ -1302,7 +999,7 @@ static void task(void *) {
   }
   // The first join after flashing often fails while the radio calibrates; before showing the setup
   // portal, retry the saved network a couple more times.
-  for (int attempt = 0; portal && !savedSsid.empty() && attempt < 2; attempt++) {
+  for (int attempt = 0; portal && !radioOnlyBoot && !savedSsid.empty() && attempt < 2; attempt++) {
     Serial.printf("[wifi] retrying saved network %s (%d/2)...\n", savedSsid.c_str(), attempt + 1);
     stopPortalSafe();
     WiFi.mode(WIFI_STA);
@@ -1336,6 +1033,7 @@ static void task(void *) {
   }
   bool online = false, needCenter = true, needDir = true;
   uint32_t lastDir = 0, lastObs = 0, dirRetryAt = 0;
+  int dirFails = 0;
   // After losing Wi-Fi we pace the retries ourselves. The Arduino default reconnects instantly after
   // every failure, so a router that is restarting (or briefly blocking a device after failed logins)
   // gets hammered several times a second and may keep refusing: seen as "reason 2" over and over.
@@ -1358,9 +1056,23 @@ static void task(void *) {
         if (wr->type == RQ_WIFI_SCAN) doWifiScan();
         else if (wr->type == RQ_WIFI_CONNECT) {
           if (!doWifiConnect(wr->a, wr->b, portal)) startPortal(portal);
-        } else if (wr->type == RQ_CONFIG) cfg = wr->cfg;
+        } else if (wr->type == RQ_CONFIG) {
+          cfg = wr->cfg;
+          if (coreScopeOff() && !cfg.s.demo) {  // "Use without Wi-Fi (radio only)": close the setup hotspot
+            Serial.println("[wifi] radio only chosen: closing the setup hotspot, staying offline");
+            stopPortalSafe();
+            WiFi.mode(WIFI_STA);
+            portal = false;
+            setStatus(st::CONN_LIVE, "Radio only: no Wi-Fi");
+            Event *e = new Event();
+            e->type = EV_PORTAL;
+            e->ok = false;
+            post(e);
+          }
+        }
         delete wr;
       }
+      if (!portal) continue;  // left the hotspot: carry on offline
       while (tiles.size() > 40) {
         delete tiles.front();
         tiles.pop_front();
@@ -1405,12 +1117,14 @@ static void task(void *) {
       }
       if (r->type == RQ_CONFIG) {
         bool serverChanged = r->cfg.s.server != cfg.s.server || r->cfg.s.demo != cfg.s.demo || r->cfg.s.useCoreScope != cfg.s.useCoreScope;
-        bool areaChanged = r->cfg.s.area != cfg.s.area;
+        bool areaChanged = r->cfg.s.area != cfg.s.area || r->cfg.s.radiusMi != cfg.s.radiusMi;  // either one: reload nodes near you
         bool tzChanged = r->cfg.tz != cfg.tz;
         cfg = r->cfg;
         if (areaChanged) needCenter = true;
         if (serverChanged) {
           needDir = true;
+          dirFails = 0;
+          dirRetryAt = millis();
           wsStarted = false;
           ws.disconnect();
         }
@@ -1438,7 +1152,10 @@ static void task(void *) {
         reconnAt = millis() + 3000;
       }
       online = false;
-      if (!reconnecting && (int32_t)(millis() - reconnAt) >= 0) {
+      bool quietRadioOnly = coreScopeOff() && !cfg.s.demo;
+      if (savedSsid.empty()) {
+        // no Wi-Fi set up (radio only): nothing to reconnect to. STATUS > Wi-Fi joins one.
+      } else if (!reconnecting && (int32_t)(millis() - reconnAt) >= 0) {
         Serial.printf("[wifi] reconnect attempt %d\n", reconnTry + 1);
         WiFi.reconnect();  // the saved network
         reconnecting = true;
@@ -1450,7 +1167,8 @@ static void task(void *) {
         reconnTry++;
         reconnAt = millis() + gap * 1000u;
         Serial.printf("[wifi] still not back (%s); next try in %u s\n", reasonText(lastReason), (unsigned)gap);
-        setStatus(st::CONN_ERR, std::string("Wi-Fi lost: ") + reasonText(lastReason) + ". Trying again in " + std::to_string(gap) + " s");
+        if (quietRadioOnly) setStatus(st::CONN_LIVE, "Radio only: no Wi-Fi (trying " + savedSsid + " again in " + std::to_string(gap) + " s)");
+        else setStatus(st::CONN_ERR, std::string("Wi-Fi lost: ") + reasonText(lastReason) + ". Trying again in " + std::to_string(gap) + " s");
       }
       // offline: the map still works from tiles saved on the SD card
       while (!tiles.empty()) {
@@ -1464,6 +1182,7 @@ static void task(void *) {
     }
     if (!online) {
       online = true;
+      savedSsid = WiFi.SSID().c_str();  // joined from the screen: reconnect to it if it drops
       if (reconnTry || reconnecting) Serial.printf("[wifi] back after %d paced tries\n", reconnTry + (reconnecting ? 1 : 0));
       reconnecting = false;
       reconnTry = 0;
@@ -1490,7 +1209,11 @@ static void task(void *) {
 
     if (needCenter) {
       needCenter = false;
-      geocode();
+      if (geocode() && lastDir && !needDir) {  // new area: fetch the node list again for it
+        needDir = true;
+        dirFails = 0;
+        dirRetryAt = millis();
+      }
     }
     if (cfg.s.demo) {
       if (wsStarted) {
@@ -1506,13 +1229,28 @@ static void task(void *) {
       setStatus(st::CONN_LIVE, "Radio only: CoreScope is off");
     } else if (clockOk) {
       uint32_t now = millis();
-      if ((needDir && (int32_t)(now - dirRetryAt) >= 0) || (lastDir && now - lastDir > 60 * 60000)) {
-        if (loadDirectory()) {
+      // The node list: at start (needDir), then refreshed hourly. Failures back off instead of asking a
+      // struggling server again straight away: 30 s, 1, 2, 4, then every 5 min at start; 5, 10, 20, then
+      // every 30 min for the hourly refresh (the old list stays in use meanwhile).
+      bool due = (int32_t)(now - dirRetryAt) >= 0 && (needDir || (lastDir && now - lastDir > 60 * 60000));
+      if (due) {
+        dirQuiet = !needDir && wsLive;
+        bool ok = loadDirectory();
+        dirQuiet = false;
+        if (ok) {
           needDir = false;
+          dirFails = 0;
           lastDir = lastObs = millis();
           if (!wsStarted) startWs();
+          else if (wsLive) setStatus(st::CONN_LIVE, "Live from " + cfg.s.server.substr(cfg.s.server.find("//") == std::string::npos ? 0 : cfg.s.server.find("//") + 2));
         } else {
-          dirRetryAt = millis() + 30000;
+          int n = std::min(dirFails++, 4);
+          uint32_t wait = needDir ? std::min<uint32_t>(30000u << n, 300000u) : std::min<uint32_t>(300000u << n, 1800000u);
+          dirRetryAt = millis() + wait;
+          Serial.printf("[corescope] node list: try again in %u s\n", (unsigned)(wait / 1000));
+          if (!needDir && wsLive) {  // the feed is fine: keep showing LIVE
+            setStatus(st::CONN_LIVE, "Live from " + cfg.s.server.substr(cfg.s.server.find("//") == std::string::npos ? 0 : cfg.s.server.find("//") + 2));
+          }
         }
       }
       if (wsStarted) {

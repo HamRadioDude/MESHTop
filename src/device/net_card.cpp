@@ -1,0 +1,552 @@
+// MESHtop network side, part 2: the memory card (map packs, tile cache, logs), map tile decoding and
+// downloading, and the card worker task. Split from net.cpp in 3.1.21 with no change in behaviour.
+// What the two halves share is declared in net_int.h.
+#include "net.h"
+#include "net_int.h"
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <FS.h>
+#include <HTTPClient.h>
+#include <SD.h>
+#include <SPI.h>
+#include <NetworkClientSecure.h>
+#include <WebSocketsClient.h>
+#include <WiFi.h>
+#include <WiFiManager.h>
+#include <Preferences.h>
+#include <nvs.h>
+#include <esp_vfs_fat.h>
+#include <esp_phy_init.h>
+#include <esp_attr.h>
+#include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <sys/time.h>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <deque>
+#include <map>
+#include <mutex>
+#include "web.h"
+#include "limits.h"
+#include "core/tiles.h"
+
+extern const uint8_t ca_bundle_start[] asm("_binary_data_x509_crt_bundle_start");
+extern const uint8_t ca_bundle_end[] asm("_binary_data_x509_crt_bundle_end");
+
+namespace net {
+
+// ================================================================ SD card tile cache (offline maps)
+static SPIClass sdSpi(FSPI);
+std::atomic<bool> sdOk{false};
+static uint32_t sdTiles = 0;
+// Where tiles live on the card, the same places WadaMesh reads (so one card serves both):
+//   /maps/<name>/<name>.pmtiles   one-file packs (PNG or JPEG tiles)
+//   /maps/osm/z/x/y.png           the shared folder library; downloaded tiles are saved here too
+//   /tiles/z/x/y.jpg (or .png)    WadaMesh's own folder
+//   /scopething/tiles/osm/...     this panel's cache before v3.0.6 (still read)
+static std::vector<st::PmTiles *> packs;
+static std::atomic<bool> hasMapsOsm{false};
+static std::atomic<bool> hasTilesDir{false}, hasOldCache{false};  // set by the card worker, read by the network task too
+std::atomic<bool> sdChecked{false};  // the card has been looked for (mounted or not)
+static uint64_t sdFreeBytes = 0;
+static void sdSummary() {
+  char b[200];
+  int n = snprintf(b, sizeof b, "%.1f GB free", sdFreeBytes / 1e9);
+  for (size_t i = 0; i < packs.size() && n < (int)sizeof b - 48; i++)
+    n += snprintf(b + n, sizeof b - n, "  |  map pack %s (zoom %d-%d)", packs[i]->name.c_str(), packs[i]->minZoom, packs[i]->maxZoom);
+  if (packs.empty() && !hasMapsOsm && !hasTilesDir) n += snprintf(b + n, sizeof b - n, "  |  no map packs; maps you look at are kept");
+  else if (hasMapsOsm || hasTilesDir) n += snprintf(b + n, sizeof b - n, "  |  map folders: %s%s%s", hasMapsOsm ? "maps/osm" : "",
+                                                    hasMapsOsm && hasTilesDir ? ", " : "", hasTilesDir ? "tiles" : "");
+  if (sdTiles) snprintf(b + n, sizeof b - n, "  |  %u tiles saved since start", (unsigned)sdTiles);
+  std::lock_guard<std::mutex> g(sdInfoMtx);
+  sdInfo = b;
+}
+static void sdFree() {  // through ESP-IDF, which knows FAT32 and exFAT alike
+  uint64_t total = 0, freeB = 0;
+  if (esp_vfs_fat_info("/sd", &total, &freeB) == ESP_OK) sdFreeBytes = freeB;
+}
+static void sdFindPacks() {
+  File maps = SD.open("/maps");
+  if (!maps || !maps.isDirectory()) return;
+  for (File d = maps.openNextFile(); d && packs.size() < 3; d = maps.openNextFile()) {
+    if (!d.isDirectory()) continue;
+    std::string name = d.name();
+    size_t slash = name.rfind('/');
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    std::string path = "/maps/" + name + "/" + name + ".pmtiles";
+    if (!SD.exists(path.c_str())) continue;
+    File *f = new File(SD.open(path.c_str(), FILE_READ));
+    if (!*f) {
+      delete f;
+      continue;
+    }
+    auto *pm = new st::PmTiles();
+    pm->name = name;
+    pm->read = [f](uint64_t off, uint32_t len, uint8_t *dst) {  // the first 2 GB of a file (ESP-IDF's file offsets are 32-bit signed)
+      if (off + len > 0x7FFFFFFFull || !f->seek((uint32_t)off)) return false;
+      return f->read(dst, len) == len;
+    };
+    if (pm->open()) {
+      packs.push_back(pm);
+      Serial.printf("[sd] pack %s: z%d-%d, %llu tiles, %s, %llu MB%s\n", name.c_str(), pm->minZoom, pm->maxZoom, (unsigned long long)pm->tiles,
+                    pm->tileType == 3 ? "JPEG" : "PNG", (unsigned long long)(pm->bytes >> 20),
+                    pm->bytes > 0x7FFFFFFFull ? " - over 2 GB: tiles past 2 GB can't be read, split it into smaller packs" : "");
+    } else {
+      Serial.printf("[sd] %s: can't use it (%s)\n", path.c_str(), pm->error.c_str());
+      f->close();
+      delete f;
+      delete pm;
+    }
+  }
+}
+void sdBegin() {
+  // CrowPanel Advance 7" microSD: SCK 5, MISO 4, MOSI 6, CS 0 (Elecrow lesson 4). On V1.3 and later the
+  // card only works with the switches on the back set to TF card (S1 = 1, S0 = 1).
+  if (!sdSpi.begin(5, 4, 6, 0)) return;
+  if (!SD.begin(0, sdSpi, 40000000, "/sd", 8)) {  // up to 8 open files: packs stay open
+    sdSpi.end();
+    Serial.println("[sd] no card, or it isn't FAT32 / exFAT, or the switches on the back aren't set to TF card");
+    std::lock_guard<std::mutex> g(sdInfoMtx);
+    sdInfo = "No card found. It needs to be FAT32 or exFAT, with the switches on the back set to TF card.";
+    return;
+  }
+  sdOk = true;
+  sdOkPub = true;
+  hasMapsOsm = SD.exists("/maps/osm");
+  hasTilesDir = SD.exists("/tiles");
+  hasOldCache = SD.exists("/scopething/tiles/osm");
+  sdFindPacks();
+  sdFree();
+  sdSummary();
+  Serial.printf("[sd] card mounted (%s), %llu MB, %llu MB free; tile folders:%s%s%s\n", SD.cardType() == CARD_SDHC ? "SDHC/SDXC" : "SD",
+                SD.cardSize() / (1024 * 1024), sdFreeBytes / (1024 * 1024), hasMapsOsm ? " maps/osm" : "", hasTilesDir ? " tiles" : "",
+                hasOldCache ? " scopething (old cache)" : "");
+}
+static std::string tilePath(const std::string &style, int z, int x, int y) {
+  char b[96];
+  snprintf(b, sizeof b, "/scopething/tiles/%s/%d/%d/%d.png", style.c_str(), z, x, y);
+  return b;
+}
+static bool sdRead(const std::string &path, std::vector<uint8_t> &out) {
+  if (!sdOk) return false;
+  File f = SD.open(path.c_str(), FILE_READ);
+  if (!f) return false;
+  size_t n = f.size();
+  if (n == 0 || n > 400000) {
+    f.close();
+    return false;
+  }
+  out.resize(n);
+  size_t got = f.read(out.data(), n);
+  f.close();
+  return got == n;
+}
+static void sdWrite(const std::string &path, const std::vector<uint8_t> &data) {
+  if (!sdOk || data.empty()) return;
+  // create the folders one level at a time
+  for (size_t i = 1; i < path.size(); i++)
+    if (path[i] == '/') {
+      std::string d = path.substr(0, i);
+      if (!SD.exists(d.c_str())) SD.mkdir(d.c_str());
+    }
+  // Write a temporary file and rename it once it's complete, so a restart or crash mid-write never leaves a
+  // half-written tile behind under the real name (those can't be decoded).
+  std::string tmp = path + ".part";
+  File f = SD.open(tmp.c_str(), FILE_WRITE);
+  if (!f) return;
+  size_t wrote = f.write(data.data(), data.size());
+  f.close();
+  if (wrote != data.size()) {  // card full or a write error
+    SD.remove(tmp.c_str());
+    return;
+  }
+  if (SD.exists(path.c_str())) SD.remove(path.c_str());  // FAT can't rename over a file
+  if (!SD.rename(tmp.c_str(), path.c_str())) {
+    SD.remove(tmp.c_str());
+    return;
+  }
+  sdTiles++;
+  sdFreeBytes = sdFreeBytes > data.size() ? sdFreeBytes - data.size() : 0;
+  if (sdTiles % 25 == 1) sdSummary();
+}
+bool sdReady() { return sdOk; }
+
+bool sdReadTail(const std::string &path, size_t maxBytes, std::string &out) {
+  out.clear();
+  if (!sdOk) return false;
+  File f = SD.open(path.c_str(), FILE_READ);
+  if (!f) return false;
+  size_t n = f.size(), from = n > maxBytes ? n - maxBytes : 0;
+  if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < (n - from) + lim::READ_TAIL_SPARE) {  // no room: say so, don't crash
+    f.close();
+    out = "(not enough free memory to show this right now)\n";
+    return true;
+  }
+  f.seek(from);
+  out.resize(n - from);
+  size_t got = f.read((uint8_t *)out.data(), out.size());
+  f.close();
+  out.resize(got);
+  if (from) {  // start at a whole line
+    size_t nl = out.find('\n');
+    out.erase(0, nl == std::string::npos ? out.size() : nl + 1);
+  }
+  return true;
+}
+std::vector<std::string> sdListFiles(const std::string &dir) {
+  std::vector<std::string> out;
+  if (!sdOk) return out;
+  File d = SD.open(dir.c_str());
+  if (!d || !d.isDirectory()) return out;
+  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    if (!f.isDirectory()) out.push_back(f.name());
+    f.close();
+  }
+  return out;
+}
+static void sdAppend(const std::string &path, const std::string &line) {
+  if (!sdOk || line.empty()) return;
+  for (size_t i = 1; i < path.size(); i++)
+    if (path[i] == '/') {
+      std::string d = path.substr(0, i);
+      if (!SD.exists(d.c_str())) SD.mkdir(d.c_str());
+    }
+  File f = SD.open(path.c_str(), FILE_APPEND);
+  if (!f) return;
+  f.write((const uint8_t *)line.data(), line.size());
+  f.close();
+}
+
+// ================================================================ tiles
+class MemStream : public Stream {
+ public:
+  std::vector<uint8_t, std::allocator<uint8_t>> buf;
+  size_t write(uint8_t c) override {
+    if (buf.size() < 400000) buf.push_back(c);
+    return 1;
+  }
+  size_t write(const uint8_t *b, size_t n) override {
+    if (buf.size() + n < 400000) buf.insert(buf.end(), b, b + n);
+    return n;
+  }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override {}
+};
+
+// PNG or JPEG -> RGB565 for the map (st::decodeTileRGB in core/tiles.cpp), darkened for the dark theme
+// PSRAM a decode needs on top of its shared buffer: the PNG decoder's own 256 KB picture and the 128 KB result.
+// Below this, tiles wait (and get asked for again) instead of the panel running out. (3.1.14 waited below
+// 640 KB, but after a day the panel normally sits at 550-700 KB free, so the map stopped loading.)
+using lim::TILE_MIN_PSRAM;
+static bool psramLow() { return heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < TILE_MIN_PSRAM; }
+
+static std::mutex pixMtx;
+static std::vector<uint16_t *> pixSpare;
+uint16_t *tilePixTake() {
+  {
+    std::lock_guard<std::mutex> g(pixMtx);
+    if (!pixSpare.empty()) {
+      uint16_t *p = pixSpare.back();
+      pixSpare.pop_back();
+      return p;
+    }
+  }
+  return (uint16_t *)heap_caps_malloc(256 * 256 * 2, MALLOC_CAP_SPIRAM);
+}
+void tilePixDropSpares() {
+  std::lock_guard<std::mutex> g(pixMtx);
+  for (auto *p : pixSpare) heap_caps_free(p);
+  pixSpare.clear();
+}
+void tilePixGive(uint16_t *pix, bool keepSpare) {
+  if (!pix) return;
+  {
+    std::lock_guard<std::mutex> g(pixMtx);
+    // spares only while PSRAM is comfortable: they are 128 KB each
+    if (keepSpare && pixSpare.size() < 2 && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > lim::TILE_TRIM_BELOW) {
+      pixSpare.push_back(pix);
+      return;
+    }
+  }
+  heap_caps_free(pix);
+}
+
+// noMem: it failed for lack of memory, not because the file is bad (so it must not be deleted).
+// damaged: the decoder found the file itself cut short or garbled; only then may a cached copy be deleted.
+static uint16_t *decodeTile(const std::vector<uint8_t> &data, bool invert, bool &noMem, bool &damaged) {
+  // One tile at a time, with one buffer kept for good: the card worker and the network task both decode.
+  static std::mutex mtx;
+  static uint8_t *rgb = nullptr;
+  std::lock_guard<std::mutex> g(mtx);
+  noMem = damaged = false;
+  if (data.empty()) return nullptr;
+  if (!rgb) rgb = (uint8_t *)heap_caps_malloc(st::TILE_WORK_BYTES, MALLOC_CAP_SPIRAM);
+  if (!rgb || psramLow()) {
+    noMem = true;
+    return nullptr;
+  }
+  st::Decode why = st::Decode::Ok;
+  if (!st::decodeTileRGB(data.data(), data.size(), rgb, &why)) {
+    noMem = why == st::Decode::NoMem;
+    damaged = why == st::Decode::Bad;
+    if (noMem) {  // rare: say how broken-up PSRAM is (walking the heap is slow, so only here)
+      static uint32_t last = 0;
+      if (!last || millis() - last > 60000) {
+        last = millis() | 1;
+        Serial.printf("[tile] decoder short of memory: psram free %u, largest piece %u\n",
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+      }
+    }
+    return nullptr;
+  }
+  if (invert && st::tileBrightness(rgb) < 100) invert = false;  // drawn dark already (a CARTO-dark pack, say)
+  uint16_t *pix = tilePixTake();
+  if (!pix) {
+    noMem = true;
+    return nullptr;
+  }
+  for (int i = 0; i < 256 * 256; i++) {
+    int R = rgb[i * 3], G = rgb[i * 3 + 1], B = rgb[i * 3 + 2];
+    if (invert) {
+      // flip lightness, keep hue, then darken: OSM becomes a dark map
+      int mx = std::max(R, std::max(G, B)), mn = std::min(R, std::min(G, B));
+      int d = 255 - mx - mn;
+      R = std::min(255, ((R + d) * 150 >> 8) + 4);
+      G = std::min(255, ((G + d) * 155 >> 8) + 6);
+      B = std::min(255, ((B + d) * 170 >> 8) + 10);
+    }
+    pix[i] = (uint16_t)(((R >> 3) << 11) | ((G >> 2) << 5) | (B >> 3));
+  }
+  return pix;
+}
+
+// A tile from the card: packs, then the shared folders (WadaMesh's order: JPEG before PNG in /tiles)
+static bool sdTile(int z, int x, int y, std::vector<uint8_t> &out, const char *&from) {
+  if (!sdOk) return false;
+  for (auto *pm : packs)
+    if (pm->get(z, (uint32_t)x, (uint32_t)y, out)) {
+      from = "pack";
+      return true;
+    }
+  char p[64];
+  if (hasMapsOsm) {
+    snprintf(p, sizeof p, "/maps/osm/%d/%d/%d.png", z, x, y);
+    if (sdRead(p, out)) return (from = "maps/osm", true);
+  }
+  if (hasTilesDir) {
+    snprintf(p, sizeof p, "/tiles/%d/%d/%d.jpg", z, x, y);
+    if (sdRead(p, out)) return (from = "tiles", true);
+    snprintf(p, sizeof p, "/tiles/%d/%d/%d.png", z, x, y);
+    if (sdRead(p, out)) return (from = "tiles", true);
+  }
+  if (hasOldCache && sdRead(tilePath("osm", z, x, y), out)) return (from = "old cache", true);
+  return false;
+}
+
+std::atomic<bool> hasCarto{false};  // a CARTO key is set (cfg belongs to the network task)
+
+// A tile from the card for this request: CARTO's own saved dark tiles first (when a key is set), then the
+// packs and folders. invert: the tile is a normal light map that must be darkened for night.
+static bool cardTile(const Req &r, std::vector<uint8_t> &png, const char *&from, bool &invert) {
+  bool dark = r.style == "dark";
+  if (dark && hasCarto && sdRead(tilePath("carto", r.z, r.x, r.y), png)) {
+    from = "SD (CARTO)";
+    invert = false;
+    return true;
+  }
+  invert = dark;
+  return sdTile(r.z, r.x, r.y, png, from);
+}
+
+// Decode, hand to the map, log, and keep a downloaded tile on the card.
+// healPath: a tile from the panel's own download cache. If it won't decode (left half-written by a crash or a
+// restart) and the panel is online, the file is deleted and false comes back so the caller downloads it again,
+// instead of the map showing a blurry patch there for good. Map packs and WadaMesh's folder are never deleted.
+static bool finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, const char *from, bool invert, int expectLen,
+                       bool carto, const char *healPath = nullptr) {
+  Event *e = new Event();
+  e->type = EV_TILE;
+  e->z = r.z;
+  e->x = r.x;
+  e->y = r.y;
+  e->gen = r.gen;
+  e->style = r.style;
+  bool noMem = false, damaged = false;
+  e->pix = decodeTile(png, invert, noMem, damaged);
+  e->ok = e->pix != nullptr;
+  if (noMem) from = "memory low, later";  // asked for again in a minute
+  if (!e->ok && damaged && fromSd && healPath && WiFi.status() == WL_CONNECTED) {
+    bool gone = SD.remove(healPath);
+    Serial.printf("[tile] %s %d/%d/%d from %s: %u bytes won't decode (damaged copy), %s\n", r.style.c_str(), r.z, r.x, r.y, from,
+                  (unsigned)png.size(), gone ? "deleted, downloading it again" : "couldn't delete it, downloading it again");
+    delete e;
+    return false;
+  }
+  {
+    static std::mutex logMtx;
+    std::lock_guard<std::mutex> g(logMtx);
+    static int logged = 0;
+    static std::string loggedStyle;
+    if (r.style != loggedStyle) {  // day <-> night: log the new style's first tiles too
+      loggedStyle = r.style;
+      logged = 0;
+    }
+    // Tiles held back for memory: one summary line a minute instead of a line each (they flooded the log and
+    // used up the 30 lines meant for real tiles)
+    static uint32_t waiting = 0, waitingSince = 0;
+    bool heldBack = !e->ok && !strncmp(from, "nowhere", 7);
+    if (heldBack) {
+      if (!waiting) waitingSince = millis();
+      waiting++;
+    }
+    if (waiting && millis() - waitingSince > 60000) {
+      Serial.printf("[tile] %u tile requests waited for memory in the last minute (asked again later)\n", (unsigned)waiting);
+      waiting = 0;
+    }
+    if (logged < 30 && !heldBack) {
+      logged++;
+      uint32_t sum = 0;
+      if (e->pix)
+        for (int i = 0; i < 256 * 256; i += 97) sum = sum * 31 + e->pix[i];
+      char cut[48] = "";
+      if (!fromSd && expectLen > 0 && (int)png.size() < expectLen) snprintf(cut, sizeof cut, " (cut short: %d expected)", expectLen);
+      Serial.printf("[tile] %s %d/%d/%d from %s: %u bytes%s, decode %s, sum %08x, starts %02x%02x%02x%02x\n", r.style.c_str(), r.z, r.x, r.y,
+                    from, (unsigned)png.size(), cut, e->ok ? "ok" : "FAILED", (unsigned)sum, png.size() > 3 ? png[0] : 0,
+                    png.size() > 3 ? png[1] : 0, png.size() > 3 ? png[2] : 0, png.size() > 3 ? png[3] : 0);
+    }
+  }
+  bool keep = e->ok && !fromSd;
+  post(e);  // on screen first; saving to the card can wait a moment
+  if (keep) {  // OSM tiles into the shared library (WadaMesh reads it too), CARTO's apart
+    if (carto) sdWrite(tilePath("carto", r.z, r.x, r.y), png);
+    else {
+      char p[64];
+      snprintf(p, sizeof p, "/maps/osm/%d/%d/%d.png", r.z, r.x, r.y);
+      sdWrite(p, png);
+      hasMapsOsm = true;
+    }
+  }
+  return true;
+}
+
+// The network task's part: download what the card didn't have.
+void doTile(const Req &r, bool online) {
+  if (r.gen != tileGen) return;  // the view moved on
+  if (psramLow()) {  // no room to download and decode a tile now: the map asks again in a minute
+    std::vector<uint8_t> none;
+    finishTile(r, none, true, "nowhere (memory low, later)", false, -1, false);
+    return;
+  }
+  bool carto = r.style == "dark" && !cfg.cartoKey.empty();
+  std::vector<uint8_t> png;
+  const char *from = online ? "net" : "nowhere (offline)";
+  bool invert = r.style == "dark" && !carto;
+  bool fromSd = !r.sdTried && cardTile(r, png, from, invert);  // normally the card worker has looked already
+  int expectLen = -1;  // Content-Length of a download, to tell a cut-off download from a bad picture
+  // Not enough internal RAM for another secure connection: skip this tile for now rather than starve Wi-Fi and
+  // Bluetooth. The map asks for it again later. If that goes on for minutes, close the idle CoreScope connection
+  // (it opens again on its next call) so tiles aren't held back for good. Seen in 3.1.16: they never came back.
+  static uint32_t lowSince = 0;
+  if (!fromSd && online && !tlsTile.connected() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < lim::TILE_MIN_INTERNAL) {
+    static uint32_t lastNote = 0;
+    if (!lowSince) lowSince = millis() | 1;
+    if (millis() - lastNote > 10000) {
+      lastNote = millis();
+      Serial.printf("[tile] low on memory (internal free %u): tile downloads wait\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    }
+    if (millis() - lowSince > lim::TILE_WAIT_RESCUE_MS) {
+      lowSince = millis() | 1;  // next try in another few minutes
+      size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+      tlsApi.stop();
+      Serial.printf("[tile] tiles waited %u min for memory: closed the idle CoreScope connection (internal free %u -> %u)\n",
+                    (unsigned)(lim::TILE_WAIT_RESCUE_MS / 60000), (unsigned)before, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    }
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < lim::TILE_MIN_INTERNAL) {
+      online = false;
+      from = "nowhere (low memory, later)";
+    }
+  } else if (!fromSd && online) {
+    lowSince = 0;
+  }
+  if (!fromSd && online) {
+    char b[200];
+    if (carto) snprintf(b, sizeof b, "https://basemaps.cartocdn.com/rastertiles/dark_all/%d/%d/%d.png?key=%s", r.z, r.x, r.y, cfg.cartoKey.c_str());
+    else snprintf(b, sizeof b, "https://tile.openstreetmap.org/%d/%d/%d.png", r.z, r.x, r.y);
+    HTTPClient http;
+    tlsTile.setCACertBundle(ca_bundle_start, ca_bundle_end - ca_bundle_start);
+    http.setReuse(true);
+    if (http.begin(tlsTile, b)) {
+      http.setUserAgent(UA);
+      http.setTimeout(10000);
+      if (http.GET() == 200) {
+        MemStream ms;
+        ms.buf.reserve(40000);
+        int len = http.getSize();
+        expectLen = len;
+        if (len > 0) readBody(http, ms, len, 10000);  // yields while waiting (see readBody)
+        else http.writeToStream(&ms);                  // chunked reply: let HTTPClient decode it
+        png.swap(ms.buf);
+      }
+      http.end();
+    }
+  }
+  finishTile(r, png, fromSd, from, invert, expectLen, carto);
+}
+
+// The card worker: map tiles from the SD card, on their own task, so they never wait behind a slow
+// CoreScope download or a Wi-Fi reconnect (the map used to show only a grid while the panel said
+// CONNECTING). Tiles the card doesn't have go on to the network task to download.
+void cardTask(void *) {
+  while (!sdChecked) vTaskDelay(pdMS_TO_TICKS(50));
+  for (;;) {
+    Req *r;
+    if (xQueueReceive(sdQ, &r, portMAX_DELAY) != pdTRUE) continue;
+    if (r->type == RQ_APPEND) {
+      sdAppend(r->a, r->b);
+      delete r;
+      continue;
+    }
+    if (r->type == RQ_READ) {
+      Event *e = new Event();
+      e->type = EV_FILE;
+      e->text = r->a;
+      e->ok = sdReadTail(r->a, 120000, e->blob);
+      post(e);
+      delete r;
+      continue;
+    }
+    if (r->gen != tileGen) {  // the view moved on
+      delete r;
+      continue;
+    }
+    std::vector<uint8_t> png;
+    const char *from = "SD";
+    bool invert = false;
+    if (psramLow()) {  // no room to read and decode a tile right now: fail it, the map asks again later
+      png.clear();
+      finishTile(*r, png, true, "nowhere (memory low, later)", invert, -1, false);
+      delete r;
+    } else if (sdOk && cardTile(*r, png, from, invert)) {
+      char heal[64] = "";
+      if (!strcmp(from, "maps/osm")) snprintf(heal, sizeof heal, "/maps/osm/%d/%d/%d.png", r->z, r->x, r->y);
+      else if (!strcmp(from, "SD (CARTO)")) snprintf(heal, sizeof heal, "%s", tilePath("carto", r->z, r->x, r->y).c_str());
+      if (finishTile(*r, png, true, from, invert, -1, false, heal[0] ? heal : nullptr)) {
+        delete r;
+      } else {  // a damaged copy was deleted: download it again
+        r->sdTried = true;
+        request(r);
+      }
+    } else {
+      r->sdTried = true;
+      request(r);  // -> the network task
+    }
+  }
+}
+
+}  // namespace net

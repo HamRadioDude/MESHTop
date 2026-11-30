@@ -8,6 +8,10 @@ namespace st {
 
 static const double MAX_HOP_MILES = 250;
 static const int MAX_ROUTES_PER_SEC = 10;
+// CHATTER keeps messages for every channel CoreScope reports, not just the one on screen. Over a day a busy
+// region filled every channel to the old 80 (a megabyte or two of PSRAM), so: a cap per channel and a total,
+// trimming the quietest channels first.
+static const size_t CHAT_PER_CHANNEL = 40, CHAT_TOTAL = 800, CHAT_OBSERVERS = 8;
 
 Role parseRole(const std::string &r0) {
   std::string r = lower(r0);
@@ -400,8 +404,37 @@ void Model::setHistory(const std::string &channel, std::vector<ChatMsg> msgs) {
   int64_t lastTs = msgs.empty() ? 0 : msgs.back().ts;
   for (auto &m : live)
     if (m.fresh && m.ts > lastTs) msgs.push_back(m);
-  if (msgs.size() > 80) msgs.erase(msgs.begin(), msgs.begin() + (msgs.size() - 80));
+  if (msgs.size() > CHAT_PER_CHANNEL) msgs.erase(msgs.begin(), msgs.begin() + (msgs.size() - CHAT_PER_CHANNEL));
   live = std::move(msgs);
+  trimChats(chKey(channel));
+}
+
+size_t Model::chatCount() const {
+  size_t n = 0;
+  for (auto &kv : messages) n += kv.second.size();
+  return n;
+}
+
+// Over the total: drop the oldest messages from the channel that's been quiet longest (never `keep`, the one
+// just added to), ten at a time, leaving each channel at least a few.
+void Model::trimChats(const std::string &keep) {
+  size_t total = chatCount();
+  while (total > CHAT_TOTAL) {
+    std::vector<ChatMsg> *quiet = nullptr;
+    int64_t quietTs = 0;
+    for (auto &kv : messages) {
+      if (kv.first == keep || kv.second.size() <= 5) continue;
+      int64_t last = kv.second.back().ts;
+      if (!quiet || last < quietTs) {
+        quiet = &kv.second;
+        quietTs = last;
+      }
+    }
+    if (!quiet) break;
+    size_t drop = std::min<size_t>(10, quiet->size() - 5);
+    quiet->erase(quiet->begin(), quiet->begin() + drop);
+    total -= drop;
+  }
 }
 
 void Model::addChatMsg(const PacketIn &p) {
@@ -413,7 +446,8 @@ void Model::addChatMsg(const PacketIn &p) {
     auto &m = list[i];
     if ((!p.hash.empty() && m.id == p.hash) || (m.who == p.sender && m.text == p.text && std::llabs(m.ts - now) < 120000)) {
       m.rep++;
-      if (!p.observerName.empty() && std::find(m.obs.begin(), m.obs.end(), p.observerName) == m.obs.end())
+      if (!p.observerName.empty() && m.obs.size() < CHAT_OBSERVERS &&
+          std::find(m.obs.begin(), m.obs.end(), p.observerName) == m.obs.end())
         m.obs.push_back(p.observerName);
       if (onChatMsg) onChatMsg(p.channel, m);
       return;
@@ -430,7 +464,8 @@ void Model::addChatMsg(const PacketIn &p) {
   if (!p.observerName.empty()) m.obs.push_back(p.observerName);
   m.fresh = true;
   list.push_back(m);
-  if (list.size() > 80) list.erase(list.begin());
+  if (list.size() > CHAT_PER_CHANNEL) list.erase(list.begin());
+  trimChats(k);
   bool found = false;
   for (size_t j = 0; j < channels.size(); j++) {
     if (chKey(channels[j].name) == k) {

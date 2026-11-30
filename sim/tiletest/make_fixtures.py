@@ -100,3 +100,52 @@ for name, im in variants.items():
 base.save("out/pix_jpg.jpg", quality=92)
 open("out/pix_jpg.rgb", "wb").write(Image.open("out/pix_jpg.jpg").convert("RGB").tobytes())
 print("pixel fixtures written")
+
+# 1, 2 and 4 bit palette and grey PNGs, written by hand (several IDAT chunks, every row filter): the kinds the
+# panel's own PNG decoder (v3.1.18) handles besides 8-bit.
+import struct, zlib
+def chunk(t, d):
+    return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+def filt(f, cur, prev):  # PNG row filter f on packed bytes (1 byte a pixel or less: bpp = 1)
+    out = bytearray()
+    for i, v in enumerate(cur):
+        a = cur[i - 1] if i else 0
+        b = prev[i]
+        c = prev[i - 1] if i else 0
+        if f == 0: p = 0
+        elif f == 1: p = a
+        elif f == 2: p = b
+        elif f == 3: p = (a + b) >> 1
+        else:
+            q = a + b - c
+            pa, pb, pc = abs(q - a), abs(q - b), abs(q - c)
+            p = a if pa <= pb and pa <= pc else b if pb <= pc else c
+        out.append((v - p) & 255)
+    return bytes(out)
+rnd = random.Random(5)
+for kind in ("pal", "gray"):
+    for bits in (1, 2, 4):
+        n = 1 << bits
+        pal = [rnd.randrange(256) for _ in range(n * 3)]
+        rows, ref, prev = b"", b"", bytes(256 * bits // 8)
+        for y in range(256):
+            vals = [((x * 3 + y) // 11) % n for x in range(256)]
+            bs, acc, k = bytearray(), 0, 0
+            for v in vals:
+                acc = (acc << bits) | v
+                k += bits
+                if k == 8:
+                    bs.append(acc)
+                    acc = k = 0
+            f = y % 5
+            rows += bytes([f]) + filt(f, bytes(bs), prev)
+            prev = bytes(bs)
+            for v in vals:
+                ref += bytes(pal[v * 3:v * 3 + 3]) if kind == "pal" else bytes([v * 255 // (n - 1)]) * 3
+        z = zlib.compress(rows, 9)
+        body = b"".join(chunk(b"IDAT", z[i:i + 700]) for i in range(0, len(z), 700))
+        plte = chunk(b"PLTE", bytes(pal)) if kind == "pal" else b""
+        data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 256, bits, 3 if kind == "pal" else 0, 0, 0, 0)) + plte + body + chunk(b"IEND", b"")
+        open(f"out/pix_{kind}{bits}.png", "wb").write(data)
+        open(f"out/pix_{kind}{bits}.rgb", "wb").write(ref)
+print("low-bit fixtures written")

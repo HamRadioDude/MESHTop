@@ -1,5 +1,5 @@
 // External PSRAM allocation for big app data (node directory, contacts, JSON, LVGL objects).
-// Wi-Fi, Bluetooth and TLS keep internal RAM: this Arduino build doesn't allow them in PSRAM.
+// Wi-Fi keeps internal RAM. Bluetooth (NimBLE) and TLS buffers are set to PSRAM in platformio.ini (custom_sdkconfig).
 #include <esp_heap_caps.h>
 
 #include <cstdlib>

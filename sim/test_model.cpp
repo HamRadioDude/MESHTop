@@ -42,4 +42,16 @@ int main() {
   printf("channels=%zu first=%s unread=%d msgs=%zu feed=%zu\n", m.channels.size(), m.channels[0].name.c_str(), m.channels[0].unread, m.messages["chicago"].size(), m.feed.size());
   // silent check: NoGps-like node never heard -> uses lastHeard from card
   T += 7*3600000LL; m.checkSilent(); printf("after 7h silent alerts total=%zu last=%s\n", alerts.size(), alerts.back().title.c_str());
+  // CHATTER memory budget: 50 channels x 60 messages -> each channel <= 40, total <= 800, newest channel kept whole
+  for (int c = 0; c < 50; c++)
+    for (int i = 0; i < 60; i++) {
+      T += 1000;
+      PacketIn g; g.hash = "c" + std::to_string(c) + "m" + std::to_string(i); g.typeName = "GRP_TXT";
+      g.channel = "#ch" + std::to_string(c); g.sender = "S" + std::to_string(i); g.text = "msg " + std::to_string(i);
+      g.observerId = K('f','6'); m.handlePacket(g);
+    }
+  size_t maxPer = 0;
+  for (auto &kv : m.messages) maxPer = std::max(maxPer, kv.second.size());
+  printf("chat budget: total=%zu (<=800) max per channel=%zu (<=40) newest channel=%zu (expect 40)\n", m.chatCount(), maxPer, m.messages["#ch49"].size());
+  if (m.chatCount() > 800 || maxPer > 40 || m.messages["#ch49"].size() != 40) { printf("FAIL chat budget\n"); return 1; }
 }

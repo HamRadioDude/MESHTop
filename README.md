@@ -81,8 +81,9 @@ can't boot"). To recover, erase and flash the FULL file at 0x0.
 ## Offline maps
 1. **Set the switches on the back of the panel** so the SD card slot is connected: the first switch to
    **1 1**, the second to **1 0**. Without this the panel reports "no card found".
-2. Make a map pack for your area on your computer with the [map pack maker](tools/mappack/README.md). It draws the
-   map tiles on your computer from OpenStreetMap data.
+2. Make a map pack for your area on your computer with the [map pack maker](tools/mappack/README.md): double-click
+   **make-my-map-pack** and answer two questions (where, and how many miles). It draws the map tiles on your
+   computer from OpenStreetMap data.
 3. Copy its folder into `/maps/` on the card, so you have `/maps/<name>/<name>.pmtiles`, and put the card in.
    STATUS › Map card shows the packs found.
 

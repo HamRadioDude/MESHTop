@@ -172,7 +172,15 @@ static void dashedCircle(int cx, int cy, double r, uint16_t c, int alpha) {
 static uint32_t roleColor(Role r) { return rcol(r); }
 
 // ---------------------------------------------------------------- bake
+static void bakeNow();
+static uint32_t bakeMaxMs = 0;  // longest redraw since it was last reported (the [mem] log line)
 static void bake() {
+  uint32_t t0 = lv_tick_get();
+  bakeNow();
+  uint32_t ms = lv_tick_elaps(t0);
+  if (ms > bakeMaxMs) bakeMaxMs = ms;
+}
+static void bakeNow() {
   baseDirty = false;
   lastBake = lv_tick_get();
   const uint16_t bg = c565(C_BG);
@@ -466,7 +474,10 @@ static void fxDraw(lv_event_t *e) {
     float prog = (float)(fxNow - a.t0) / a.dur;
     float fade = prog <= 1 ? 1 : std::fmax(0.f, 1 - (prog - 1) * a.dur / 1600.f);
     if (fade <= 0) continue;
-    float head = std::fmin(1.f, prog) * L;
+    // ease in and out (smoothstep): the packet gathers speed, then settles into where it was heard,
+    // instead of moving at one mechanical speed. Costs nothing to draw.
+    float lin = std::fmin(1.f, prog);
+    float head = lin * lin * (3 - 2 * lin) * L;
     strokeRange(layer, pts, cum, 0, head, a.color, a.mine ? 3 : 2, (lv_opa_t)((T.dark ? 0.30f : 0.50f) * fade * 255));
     if (prog <= 1.15f) {
       float tail = std::fmax(0.f, head - 70);
@@ -680,6 +691,7 @@ static void fxInput(lv_event_t *e) {
   }
 }
 
+int mapZoomNow() { return vZ; }
 void mapSetView(double lat, double lon, int z) {
   vLat = std::fmax(-84, std::fmin(84, lat));
   vLon = lon;
@@ -708,8 +720,11 @@ void toggleTrafficPanel() {
 }
 bool trafficPanelFolded() { return M->cfg.feedFolded; }
 void mapSourceChanged() {
-  if (attrib)
-    lv_label_set_text(attrib, M->cfg.radioOnly() && !M->cfg.demo ? "Map (c) OpenStreetMap  |  Data: your radio" : "Map (c) OpenStreetMap  |  Data: CoreScope");
+  if (!attrib) return;
+  if (M->cfg.radioOnly() && !M->cfg.demo) lv_label_set_text(attrib, "Map (c) OpenStreetMap  |  Data: your radio");
+  else if (M->radioFallback && !M->cfg.demo)
+    lv_label_set_text(attrib, "Map (c) OpenStreetMap  |  Data: your radio (CoreScope unreachable)");
+  else lv_label_set_text(attrib, "Map (c) OpenStreetMap  |  Data: CoreScope");
 }
 
 static void showPinBar() {
@@ -787,6 +802,11 @@ void mapResetObjects() {
 }
 
 void mapMarkDirty() { baseDirty = true; }
+uint32_t mapRedrawMaxMs() {
+  uint32_t m = bakeMaxMs;
+  bakeMaxMs = 0;
+  return m;
+}
 void mapTick() {
   // rebuilding the base map moves ~1.5 MB through PSRAM; at most about once a second so the
   // display's own PSRAM reads keep up while nodes/tiles stream in

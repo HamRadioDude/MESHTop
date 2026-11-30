@@ -37,6 +37,7 @@ struct RChannel {
   std::string name;
   uint8_t secret[16] = {0};
   ChanKind kind = CK_PRIVATE;
+  int dupOf = -1;  // another slot holds the same channel (same key): that slot's number, else -1
   std::string secretHex() const;
   std::string shareLink() const;  // meshcore://channel/add?name=..&secret=..
 };
@@ -208,6 +209,9 @@ class Companion {
   bool hasSelfLoc = false;
   double selfLat = 0, selfLon = 0;
   uint8_t multiAcks = 0, locPolicy = 0, telemetry = 0, manualAdd = 0;
+  // Path hash size the radio uses for what it sends: 0 = 1 byte, 1 = 2 bytes, 2 = 3 bytes.
+  // -1: the radio's firmware doesn't report it (older than 1.14), so the setting is hidden.
+  int pathHashMode = -1;
   int fwCode = 0;  // FIRMWARE_VER_CODE from the device query (stats and discovery need 8+)
   RadioStats stats;
   bool statsUnsupported = false;
@@ -225,6 +229,7 @@ class Companion {
   std::function<void(bool ok, const std::string &text)> onResult;  // toast for settings changes etc.
   std::function<int64_t()> nowMs;
   std::function<bool()> clockValid;
+  std::function<void(uint32_t)> onRadioTime;  // optional: the radio's clock (asked for when the panel has no internet time)
   std::function<void(uint8_t *, size_t)> randomBytes;  // for new private channel keys
   std::function<void(const std::string &)> log;        // optional: one-line diagnostics (the panel prints them)
   std::function<void(const HeardPkt &)> onHeard;       // optional: every packet your radio hears (radio-only mode)
@@ -258,6 +263,9 @@ class Companion {
 
   // channels
   int freeChannelSlot() const;
+  bool channelsReady() const { return chanReadsLeft_ == 0; }  // the whole channel list has been read from the radio
+  bool channelBusy() const;  // a channel change is still being saved and read back
+  RChannel *channelByKey(const uint8_t secret[16]);
   bool addHashtagChannel(const std::string &name);
   bool addPublicChannel();
   bool addPrivateChannel(const std::string &name, const uint8_t secret[16], bool created);
@@ -301,6 +309,7 @@ class Companion {
   void setName(const std::string &name);
   void setRadio(double freqMHz, double bwKHz, int sf, int cr);
   void setTxPower(int dbm);
+  void setPathHashSize(int bytes);  // 1, 2 or 3 (radio firmware 1.14+)
   void setLocation(bool share, double lat, double lon);
   void setAutoAdd(bool autoAdd);
   void setPin(uint32_t pin);
@@ -309,7 +318,7 @@ class Companion {
  private:
   enum Kind : uint8_t {
     K_QUERY, K_APPSTART, K_TIME, K_CONTACTS, K_CHANNEL, K_SYNC, K_SEND_CH, K_SEND_DM, K_ADVERT, K_BATT,
-    K_SIMPLE, K_SET_CHANNEL, K_LOGIN, K_STATUS, K_TRACE, K_STATS, K_DISCOVER, K_NEIGH, K_CLI, K_PATHDISC
+    K_SIMPLE, K_SET_CHANNEL, K_LOGIN, K_STATUS, K_TRACE, K_STATS, K_DISCOVER, K_NEIGH, K_CLI, K_PATHDISC, K_GETTIME
   };
   struct Cmd {
     std::vector<uint8_t> bytes;
@@ -323,6 +332,10 @@ class Companion {
     std::function<void()> onOk;
   };
   std::deque<Cmd> outbox_;
+  bool dupWarned_ = false;  // duplicate channels already pointed out since connecting
+  void markDuplicates();
+  bool canAddChannel();  // the list is complete and no change is pending (toasts why not)
+  int chanReadsLeft_ = -1;  // channel slots still to read back from the radio (-1: not started)
   bool inFlight_ = false;
   int64_t lastBatt_ = 0, lastSync_ = 0;
   std::vector<RContact> pendingContacts_;

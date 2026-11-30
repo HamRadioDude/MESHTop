@@ -424,7 +424,12 @@ struct ConvRow {
 static std::vector<ConvRow> convRows;
 struct MsgRow {
   lv_obj_t *wrap, *box, *who, *meta, *text, *bars;
+  size_t sig = 0;  // what this row shows now: an unchanged row is left alone (v3.1.26)
 };
+// The chat pane shows the latest CHAT_SHOW messages. Every message is ~10 screen objects; a full 100-message
+// chat cost ~0.6 s to lay out on every update and enough PSRAM to crash a panel that was short (v3.1.24).
+static const size_t CHAT_SHOW = 40;
+static size_t chatFirst = 0;  // index in the conversation of the first message shown
 static std::vector<MsgRow> msgRows;
 static const char *QUICK[] = {"73!", "Copy that", "Anyone on?", "Hearing you loud and clear", "On my way", "Thanks!", "Checking in from my desk"};
 
@@ -1013,7 +1018,9 @@ static void discoveryOnMap() {
   mapShowPath("Radios that heard you: " + std::to_string(r->discovery.found.size()), stops, true);
 }
 
+static size_t chatFirstShown();
 static void onMsgTap(size_t idx) {
+  idx += chatFirstShown();  // rows count from the first message shown
   Companion *r = R();
   Conv *c = r ? r->conv(curConv) : nullptr;
   if (!c || idx >= c->msgs.size()) return;
@@ -1181,6 +1188,7 @@ static void startTrace(const std::string &key) {
   refreshTrace();
 }
 
+static size_t chatFirstShown() { return chatFirst; }
 static MsgRow &msgRow(size_t i) {
   while (msgRows.size() <= i) {
     MsgRow r;
@@ -1247,6 +1255,7 @@ static void renderChats() {
 
   Conv *c = r ? r->conv(curConv) : nullptr;
   size_t m = 0;
+  bool rowsChanged = false;
   if (c) {
     c->unread = 0;
     lv_label_set_text(paneTitle, c->title.c_str());
@@ -1263,8 +1272,19 @@ static void renderChats() {
       std::string sub = std::string("Private message  |  ") + (rc ? routeText(rc->pathLen) : "not in your People list");
       lv_label_set_text(paneSub, sub.c_str());
     }
-    for (auto &msg : c->msgs) {
+    chatFirst = c->msgs.size() > CHAT_SHOW ? c->msgs.size() - CHAT_SHOW : 0;
+    if (chatFirst) lv_label_set_text(paneSub, (std::string(lv_label_get_text(paneSub)) + "  |  latest " + std::to_string(CHAT_SHOW) + " shown").c_str());
+    for (size_t mi = chatFirst; mi < c->msgs.size(); mi++) {
+      RMsg &msg = c->msgs[mi];
       MsgRow &w = msgRow(m++);
+      // what the row will show, as one number: if it's what the row shows already, leave it alone
+      std::string metaKey = ago(msg.ts) + "|" + std::to_string(msg.hops) + "|" + std::to_string(msg.paths.size()) + "|" + std::to_string((int)msg.status) +
+                            "|" + std::to_string(msg.heard.size()) + "|" + (msg.hasSnr ? std::to_string(snrBars(msg.snr)) : "-") +
+                            (msg.mine && c->isChannel && msg.heard.empty() && P->nowMs() - msg.ts > 30000 ? "|late" : "");
+      size_t sig = std::hash<std::string>{}(curConv + "\x01" + msg.who + "\x01" + msg.text + "\x01" + metaKey + (msg.mine ? "\x01m" : "") + std::to_string(T.chipOn)) | 1;  // T.chipOn: the day/night theme
+      if (w.sig == sig && !lv_obj_has_flag(w.wrap, LV_OBJ_FLAG_HIDDEN)) continue;
+      w.sig = sig;
+      rowsChanged = true;
       lv_obj_set_style_bg_color(w.box, lv_color_hex(msg.mine ? T.chipOn : C_PANEL), 0);
       lv_obj_set_style_border_color(w.box, lv_color_hex(msg.mine ? T.fresh : C_LINE), 0);
       lv_obj_align(w.box, msg.mine ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT, 0, 0);
@@ -1295,13 +1315,26 @@ static void renderChats() {
     lv_label_set_text(paneTitle, "Chats");
     lv_label_set_text(paneSub, "");
   }
-  for (size_t i = m; i < msgRows.size(); i++) hide(msgRows[i].wrap, true);
+  for (size_t i = m; i < msgRows.size(); i++)
+    if (!lv_obj_has_flag(msgRows[i].wrap, LV_OBJ_FLAG_HIDDEN)) {
+      hide(msgRows[i].wrap, true);
+      rowsChanged = true;
+    }
   hide(msgEmpty, m > 0 || !c);
   hide(composeBtn, !c);
   hide(quickRow, !c);
   hide(muteBtn, !c || !c->isChannel);
-  lv_obj_update_layout(msgList);
-  lv_obj_scroll_to_y(msgList, LV_COORD_MAX, LV_ANIM_OFF);
+  // Jump to the newest message only when the chat was switched or a message came in or went out, not on
+  // every refresh: before 3.1.26 reading back through a chat was pulled to the bottom again and again.
+  static std::string lastConv;
+  static uint64_t lastNewest = 0;
+  uint64_t newest = c && !c->msgs.empty() ? (uint64_t)c->msgs.back().ts ^ ((uint64_t)c->msgs.size() << 48) ^ std::hash<std::string>{}(c->msgs.back().text) : 0;
+  if (rowsChanged) lv_obj_update_layout(msgList);
+  if (lastConv != curConv || newest != lastNewest) {
+    lastConv = curConv;
+    lastNewest = newest;
+    lv_obj_scroll_to_y(msgList, LV_COORD_MAX, LV_ANIM_OFF);
+  }
 }
 
 // ================================================================ PEOPLE
@@ -1314,7 +1347,11 @@ struct PRow {
 static std::vector<PRow> pRows;
 static std::vector<std::string> pKeys;
 
+static std::string pplQuery;  // search text, lower case; empty = no search
+static lv_obj_t *pplSearchBtn;
 static bool pplMatch(const RContact &c) {
+  // search: part of the name, or the start of the ID (public key)
+  if (!pplQuery.empty() && st::lower(c.name).find(pplQuery) == std::string::npos && st::lower(c.key).rfind(pplQuery, 0) != 0) return false;
   switch (pplFilter) {
     case 1: return c.type == CT_CHAT;
     case 2: return c.type == CT_REPEATER;
@@ -1339,6 +1376,21 @@ static void buildPeople(lv_obj_t *s) {
     lv_obj_set_height(pplChips[i], 36);
     lv_obj_set_style_radius(pplChips[i], 18, 0);
   }
+  // search: tap to type a name (or the start of an ID); while a search is on, tap again to clear it
+  pplSearchBtn = mkBtn(bar, "Search", [](lv_event_t *) {
+    if (!pplQuery.empty()) {
+      pplQuery.clear();
+      dirty[SEC_PEOPLE] = true;
+      return;
+    }
+    prompt("Search people", "Part of a name, or the start of an ID. Searches within the filter you've picked.", "", 24, "Search",
+           [](const std::string &t) {
+             ui::peopleSearch(t);
+             return true;
+           });
+  }, nullptr, C_PANEL, C_TEXT, F14);
+  lv_obj_set_height(pplSearchBtn, 36);
+  lv_obj_set_style_radius(pplSearchBtn, 18, 0);
   pplCount = mkLabel(bar, F12, C_DIM, "");
   lv_obj_set_flex_grow(pplCount, 1);
   lv_obj_set_style_text_align(pplCount, LV_TEXT_ALIGN_RIGHT, 0);
@@ -1709,6 +1761,12 @@ static void renderPeople() {
     lv_obj_set_style_bg_color(pplChips[i], lv_color_hex(on ? T.chipOn : C_PANEL), 0);
     lv_obj_set_style_border_color(pplChips[i], lv_color_hex(on ? C_ACC : T.btnBorder), 0);
   }
+  {
+    bool on = !pplQuery.empty();
+    setBtnText(pplSearchBtn, on ? ("\"" + (pplQuery.size() > 10 ? pplQuery.substr(0, 9) + "..." : pplQuery) + "\"  " LV_SYMBOL_CLOSE).c_str() : "Search");
+    lv_obj_set_style_bg_color(pplSearchBtn, lv_color_hex(on ? T.chipOn : C_PANEL), 0);
+    lv_obj_set_style_border_color(pplSearchBtn, lv_color_hex(on ? C_ACC : T.btnBorder), 0);
+  }
   size_t shown = std::min<size_t>(list.size(), 80);
   pKeys.clear();
   for (size_t i = 0; i < shown; i++) {
@@ -1728,7 +1786,8 @@ static void renderPeople() {
   size_t total = r ? r->contacts.size() : 0;
   lv_label_set_text_fmt(pplCount, "%d of %d", (int)list.size(), (int)total);
   lv_label_set_text(pplEmpty, total == 0 ? "Nobody yet. Radios appear here after they say hello. Tap ? to learn why it can take a while."
-                                         : "Nobody matches this filter.");
+                                         : !pplQuery.empty() ? "Nobody matches that search. Tap the search to clear it."
+                                                             : "Nobody matches this filter.");
   hide(pplEmpty, shown > 0);
   renderDetail();
 }
@@ -1871,11 +1930,12 @@ static void renderChannelSide() {
     if (c.name.size() < 2 || c.name[0] != '#') continue;
     bool joined = false;
     if (r)
-      for (auto &j : r->channels) joined |= j.name == c.name;
+      for (auto &j : r->channels) joined |= st::lower(j.name) == st::lower(c.name);
     if (!joined) pop.push_back(&c);
   }
   std::sort(pop.begin(), pop.end(), [](const ChannelInfo *a, const ChannelInfo *b) { return a->count > b->count; });
-  if (!pop.empty()) {
+  // only once your radio's whole channel list has been read: before that, ones you've joined look new
+  if (!pop.empty() && r && r->channelsReady()) {
     mkLabel(chSide, F16, C_TEXT, "Popular near you");
     wrapLabel(chSide, F12, C_DIM, "Active hashtag channels on " + M->areaLabel + " CoreScope. Tap to join.");
     lv_obj_t *row = mkRow(chSide);
@@ -1921,7 +1981,10 @@ static void renderChannels() {
       lv_obj_set_pos(nm, 58, 10);
       lv_obj_set_width(nm, 250);
       oneLine(nm);
-      lv_obj_set_pos(mkLabel(b, F12, C_DIM, kindName(ch.kind)), 58, 34);
+      if (ch.dupOf >= 0)
+        lv_obj_set_pos(mkLabel(b, F12, 0xFFA040, ("Duplicate of slot " + std::to_string(ch.dupOf) + ": remove one").c_str()), 58, 34);
+      else
+        lv_obj_set_pos(mkLabel(b, F12, C_DIM, kindName(ch.kind)), 58, 34);
       chRows.push_back(b);
     }
   }
@@ -2133,6 +2196,24 @@ static void renderMyRadio() {
     lv_obj_t *b = mkBtn(pwr, p.n, [](lv_event_t *e) { R()->setTxPower((int)(intptr_t)lv_event_get_user_data(e)); }, (void *)(intptr_t)p.dbm,
                         r->txPower == p.dbm ? T.chipOn : C_BTN, C_TEXT, F14);
     lv_obj_set_size(b, 82, 42);
+  }
+
+  // path hash size (only when the radio's firmware has it: 1.14+)
+  if (r->pathHashMode >= 0) {
+    lv_obj_t *ph = mkCard(myRoot, CW - 20);
+    cardHeader(ph, "Path hash size");
+    int nowB = r->pathHashMode + 1;
+    wrapLabel(ph, F14, C_TEXT, "Now " + std::to_string(nowB) + (nowB == 1 ? " byte" : " bytes") + " per repeater in the path of what you send.");
+    wrapLabel(ph, F12, C_DIM, "1 byte: works everywhere, up to 64 hops. 2 bytes: repeaters are told apart, up to 32 hops. 3 bytes: up to 21 hops.");
+    wrapLabel(ph, F12, C_STAR, LV_SYMBOL_WARNING "  Repeaters older than firmware 1.14 silently drop 2 and 3 byte packets. "
+                               "Use what your local mesh uses. If nobody hears you after changing it, go back to 1 byte.");
+    lv_obj_t *phr = mkRow(ph);
+    static const char *PHN[] = {"1 byte", "2 bytes", "3 bytes"};
+    for (int i = 0; i < 3; i++) {
+      lv_obj_t *b = mkBtn(phr, PHN[i], [](lv_event_t *e) { R()->setPathHashSize((int)(intptr_t)lv_event_get_user_data(e)); },
+                          (void *)(intptr_t)(i + 1), r->pathHashMode == i ? T.chipOn : C_BTN, C_TEXT, F14);
+      lv_obj_set_size(b, 96, 42);
+    }
   }
 
   // location + auto add
@@ -2435,6 +2516,17 @@ void radioDirty() {
 }
 void radioToastCb(bool ok, const std::string &t) { radioToast(ok, t); }
 void focusResultForTest(int which) { focusOn(which); }
+void tourOpenChat(const std::string &convId) {
+  showSection(SEC_CHATS);
+  selectConv(convId);
+}
+void tourType(const std::string &text) {
+  if (lv_obj_has_flag(promptPanel, LV_OBJ_FLAG_HIDDEN)) openComposeWith(text);
+  else lv_textarea_set_text(promptTa, text.c_str());
+}
+void tourSend() {
+  if (!lv_obj_has_flag(promptPanel, LV_OBJ_FLAG_HIDDEN)) promptSubmit();
+}
 void selectPersonForTest(const std::string &key) {
   showSection(SEC_PEOPLE);
   selKey = key;
@@ -2568,6 +2660,31 @@ void radioShowSection(const char *name) {
   for (int i = 0; i < SEC_COUNT; i++)
     if (!strcmp(name, n[i])) showSection(i);
   if (!strcmp(name, "wizard")) runWizard();
+}
+
+static bool chatterIsPublic(const std::string &n) { return st::lower(n) == "public"; }
+int chatterJoinState(const std::string &name) {
+  Companion *r = R();
+  if (!ready() || !r->channelsReady() || name.empty()) return -1;
+  bool pub = chatterIsPublic(name);
+  if (!pub && (name[0] != '#' || name.size() < 2)) return -1;  // only Public and #names can be joined by name
+  for (auto &c : r->channels)
+    if (pub ? c.kind == CK_PUBLIC : st::lower(c.name) == st::lower(name)) return 1;
+  return 0;
+}
+void chatterJoin(const std::string &name) {
+  Companion *r = R();
+  if (!r || chatterJoinState(name) != 0) return;
+  if (chatterIsPublic(name)) r->addPublicChannel();
+  else r->addHashtagChannel(name);
+}
+int chatterJoinStateForTest(const std::string &name) { return chatterJoinState(name); }
+void peopleSearch(const std::string &text) {
+  std::string q = st::lower(text);
+  while (!q.empty() && q.back() == ' ') q.pop_back();
+  while (!q.empty() && q.front() == ' ') q.erase(q.begin());
+  pplQuery = q;
+  dirty[SEC_PEOPLE] = true;
 }
 
 }  // namespace ui

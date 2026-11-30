@@ -6,6 +6,8 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include <esp_rom_sys.h>
+#include <atomic>
 #include <Preferences.h>
 #include <esp_random.h>
 #include <lvgl.h>
@@ -22,6 +24,7 @@
 #include "device/ble_radio.h"
 #include "device/board.h"
 #include "device/net.h"
+#include "device/limits.h"
 #include "device/store.h"
 #include "ui/ui.h"
 
@@ -42,9 +45,35 @@ struct TileSlot {
   uint32_t used;
 };
 static std::vector<TileSlot> tileCache;
+static uint32_t lastTileLook = 0;  // when the map last asked for tiles (a redraw asks for every tile it shows)
+// Give tile memory back when PSRAM is low, without taking tiles the map is showing: in 3.1.26 the trim took
+// the least-used tile whatever it was, the map asked for it again, and tiles went black one at a time, forever.
+//  - under TILE_TRIM_BELOW: only tiles the last redraw didn't use (or any, if the map hasn't been drawn for a minute)
+//  - under TILE_PRESSURE_BELOW: any tile, down to TILE_PRESSURE_KEEP (no new tile arrives down there to undo it)
+static void trimTiles() {
+  size_t freeP = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  if (freeP >= lim::TILE_TRIM_BELOW) return;
+  bool pressure = freeP < lim::TILE_PRESSURE_BELOW;
+  if (pressure) net::tilePixDropSpares();
+  bool mapIdle = millis() - lastTileLook > 60000;
+  size_t before = tileCache.size();
+  while (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < lim::TILE_TRIM_BELOW) {
+    auto pick = tileCache.end();
+    for (auto it = tileCache.begin(); it != tileCache.end(); ++it) {
+      bool onScreen = !mapIdle && (int32_t)(lastTileLook - it->used) < 3000;
+      if (onScreen && !(pressure && tileCache.size() > lim::TILE_PRESSURE_KEEP)) continue;
+      if (pick == tileCache.end() || it->used < pick->used) pick = it;
+    }
+    if (pick == tileCache.end()) break;
+    net::tilePixGive(pick->pix, false);
+    tileCache.erase(pick);
+  }
+  if (pressure && tileCache.size() != before)
+    Serial.printf("[mem] PSRAM low (%u free): map tile cache cut from %u to %u\n", (unsigned)freeP, (unsigned)before, (unsigned)tileCache.size());
+}
 static std::unordered_map<uint64_t, uint32_t> tilePending;  // key -> retry-after (millis)
 static std::unordered_map<uint64_t, uint32_t> tileMissed;   // key -> when a try last found nothing
-static constexpr size_t TILE_SLOTS = 16;  // 128 KB each in PSRAM
+using lim::TILE_SLOTS;
 
 static uint64_t tileKey(const std::string &style, int z, int x, int y) {
   uint64_t s = style == "light" ? 1 : 0;
@@ -54,6 +83,9 @@ static uint64_t tileKey(const std::string &style, int z, int x, int y) {
 static void applySettings(const store::DeviceCfg &c, bool first);
 static void radioOnlySync(bool force = false);
 static uint32_t lastNodesChange = 0;
+// A background refresh of the node list arrives in several pages: redraw the map once at the end, not after each
+// page (a redraw holds up the screen loop). Flushed anyway after a minute in case the refresh stops partway.
+static uint32_t nodesDeferredSince = 0;
 
 class DevicePlatform : public st::Platform {
  public:
@@ -75,6 +107,7 @@ class DevicePlatform : public st::Platform {
   const uint16_t *tile(int z, int x, int y, const std::string &style) override {
     if (style == "none") return nullptr;
     uint64_t k = tileKey(style, z, x, y);
+    lastTileLook = millis();
     for (auto &t : tileCache)
       if (t.key == k) {
         t.used = millis();
@@ -95,6 +128,7 @@ class DevicePlatform : public st::Platform {
   }
   const uint16_t *tilePeek(int z, int x, int y, const std::string &style) override {
     uint64_t k = tileKey(style, z, x, y);
+    lastTileLook = millis();
     for (auto &t : tileCache)
       if (t.key == k) {
         t.used = millis();
@@ -140,7 +174,7 @@ class DevicePlatform : public st::Platform {
       ui::myNodesChanged();
       return;
     }
-    if (model.cfg.radioOnly()) {  // from what your radio knows; nothing goes to CoreScope
+    if (model.cfg.radioOnly() || model.radioFallback) {  // from what your radio knows; nothing goes to CoreScope
       st::radioOnlyCards(model);
       ui::myNodesChanged();
       return;
@@ -165,7 +199,11 @@ class DevicePlatform : public st::Platform {
     store::publish(dcfg, lists, net::connMsg());
   }
   st::ConnState conn() override { return model.cfg.demo ? st::CONN_DEMO : net::conn(); }
-  std::string connMsg() override { return model.cfg.demo ? "Demo mode (fake traffic)" : net::connMsg(); }
+  std::string connMsg() override {
+    if (model.cfg.demo) return "Demo mode (fake traffic)";
+    if (model.radioFallback) return "Map from your radio for now. CoreScope: " + net::connMsg();
+    return net::connMsg();
+  }
   std::string settingsUrl() override { return net::settingsUrl(); }
   std::string netInfo() override { return net::netInfo(); }
   std::string cardInfo() override { return net::cardInfo(); }
@@ -272,12 +310,30 @@ static void sendConfig() {
   net::request(r);
 }
 
+// Where the map is centred from: the area looked up online, an area typed as "lat, lon" (works offline),
+// or, with neither (radio only, no Wi-Fi), your radio's own position.
+static bool centerKnown = false;
+static bool areaLatLon(const std::string &area, double &lat, double &lon) {
+  char tail;
+  return sscanf(area.c_str(), "%lf , %lf %c", &lat, &lon, &tail) == 2 && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 &&
+         !(lat == 0 && lon == 0);
+}
+static void centerOnRadio() {
+  if (centerKnown || !model.cfg.radioOnly() || !radio.hasSelfLoc || (radio.selfLat == 0 && radio.selfLon == 0)) return;
+  if (!model.repeaterKey.empty()) return;
+  centerKnown = true;
+  model.center = {radio.selfLat, radio.selfLon};
+  Serial.printf("[area] no area lookup (offline): map centred on your radio (%.4f, %.4f)\n", radio.selfLat, radio.selfLon);
+  ui::configChanged();
+}
+
 static void applySettings(const store::DeviceCfg &c0, bool first) {
   store::DeviceCfg c = c0;
   if (c.s.radioOnly()) c.s.radioOn = true;  // radio only needs the radio
   bool wasDemo = model.cfg.demo;
   bool wasRadioOnly = model.cfg.radioOnly();
   bool areaChanged = c.s.area != model.cfg.area;
+  bool serverChanged = !first && c.s.server != model.cfg.server;
   dcfg = c;
   model.cfg = c.s;
   model.groupOn[st::G_CONTROL] = c.s.showControl || (lists.groupMask & (1 << st::G_CONTROL));
@@ -285,6 +341,11 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
   setenv("TZ", c.tz.c_str(), 1);
   tzset();
   if (areaChanged) model.areaLabel = c.s.area;
+  if (first || areaChanged) {
+    double la, lo;
+    centerKnown = areaLatLon(c.s.area, la, lo);
+    if (centerKnown && model.repeaterKey.empty()) model.center = {la, lo};
+  }
   if (c.s.demo && (!wasDemo || first)) {
     model.feed.clear();
     demo.seed(model, plat.nowMs());
@@ -301,6 +362,10 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
   if (!first && !c.s.demo && c.s.radioOnly() != wasRadioOnly) {
     st::clearForSourceSwitch(model);
     if (c.s.radioOnly()) radioOnlySync(true);
+  } else if (serverChanged && !c.s.demo && !c.s.radioOnly()) {
+    // a different CoreScope: drop the old server's nodes, feed and channels instead of piling the new ones on top
+    st::clearForSourceSwitch(model);
+    if (model.radioFeedsMap()) radioOnlySync(true);
   }
   model.resolveMyNodes();
   resolveRepeater();
@@ -321,7 +386,8 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
 
 // Radio only: your radio's contacts are the panel's node list (map, My Nodes, search)
 static void radioOnlySync(bool force) {
-  if (!model.cfg.radioOnly() || model.cfg.demo) return;
+  if (!model.radioFeedsMap()) return;
+  centerOnRadio();
   if (st::bridgeContacts(model, radio, force)) {
     lastNodesChange = millis();
     model.resolveMyNodes();
@@ -331,6 +397,33 @@ static void radioOnlySync(bool force) {
     plat.requestMyNodes();
     ui::mapChanged();
   }
+}
+
+// CoreScope and radio both on, but CoreScope not live for a while (no Wi-Fi, no CoreScope in your area, server
+// down): the map uses your radio's contacts and what it hears until CoreScope is live again.
+using lim::FALLBACK_AFTER_MS;
+static void checkRadioFallback() {
+  static uint32_t notLiveSince = 0;
+  bool eligible = model.cfg.useCoreScope && model.cfg.radioOn && !model.cfg.demo;
+  if (!eligible || net::conn() == st::CONN_LIVE) {
+    notLiveSince = 0;
+    if (model.radioFallback) {
+      model.radioFallback = false;
+      Serial.println("[main] CoreScope is live again: map back to CoreScope");
+      ui::mapFallbackChanged();
+      if (eligible) ui::radioResult(true, "CoreScope is back. The map shows CoreScope again.");
+      plat.requestMyNodes();
+    }
+    return;
+  }
+  if (!notLiveSince) notLiveSince = millis() | 1;
+  if (model.radioFallback || radio.state != st::R_READY || millis() - notLiveSince < FALLBACK_AFTER_MS) return;
+  model.radioFallback = true;
+  Serial.println("[main] CoreScope unreachable: map shows what your radio knows");
+  radioOnlySync(true);
+  ui::mapFallbackChanged();
+  ui::radioResult(false, "Can't reach CoreScope. The map is showing what your radio hears for now.");
+  plat.requestMyNodes();
 }
 
 static void handleRadio(bleradio::Event *e) {
@@ -429,7 +522,11 @@ static void handle(net::Event *e) {
     case EV_SEARCH:
       if (model.cfg.demo) break;
       for (auto &n : e->nodes) model.upsertNode(n.key, n.name, n.role, n.hasLoc, n.lat, n.lon, n.last);
-      lastNodesChange = millis();
+      if (e->type == EV_NODES && model.directoryReady) {  // background refresh: one redraw when it's done
+        if (!nodesDeferredSince) nodesDeferredSince = millis() | 1;
+      } else {
+        lastNodesChange = millis();  // first load: let the map fill in as pages arrive
+      }
       if (e->type == EV_SEARCH) {
         if (!model.cfg.watchRepeater.empty() && model.repeaterKey.empty()) {
           resolveRepeater();
@@ -445,6 +542,10 @@ static void handle(net::Event *e) {
       break;
     case EV_DIR_DONE: {
       if (model.cfg.demo) break;
+      if (nodesDeferredSince) {
+        nodesDeferredSince = 0;
+        lastNodesChange = millis();
+      }
       bool firstLoad = !model.directoryReady;
       model.markDirectoryReady();
       std::string before = model.repeaterKey;
@@ -459,6 +560,7 @@ static void handle(net::Event *e) {
     }
     case EV_CENTER:
       if (e->ok) {
+        centerKnown = true;
         if (model.repeaterKey.empty()) model.center = {e->lat, e->lon};
         model.areaLabel = e->text;
         if (model.cfg.demo) {
@@ -541,10 +643,11 @@ static void handle(net::Event *e) {
         if (have) break;  // handle() frees e->pix
         if (tileCache.size() >= TILE_SLOTS) {
           auto lru = std::min_element(tileCache.begin(), tileCache.end(), [](auto &a, auto &b) { return a.used < b.used; });
-          heap_caps_free(lru->pix);
+          net::tilePixGive(lru->pix);  // kept for the next tile
           tileCache.erase(lru);
         }
         tileCache.push_back({k, e->pix, millis()});
+        trimTiles();
         e->pix = nullptr;
         ui::mapChanged();
       } else {
@@ -585,7 +688,7 @@ static void handle(net::Event *e) {
       ui::wifiStatus(e->text, e->ok, e->x != 0);
       break;
   }
-  if (e->pix) heap_caps_free(e->pix);
+  if (e->pix) net::tilePixGive(e->pix);
   delete e;
 }
 
@@ -608,8 +711,38 @@ static void *tlsCalloc(size_t n, size_t size) {
 }
 static void tlsFree(void *p) { heap_caps_free(p); }
 
+// Every failed allocation, with its size and which memory it wanted, so a dip in the [mem] line can be traced
+// to its cause. Runs inside the allocator: ROM printf only, and quiet after the first few.
+static std::atomic<uint32_t> allocFails{0}, lastFailSize{0}, lastFailCaps{0};
+static std::atomic<const char *> lastFailFn{nullptr};  // heap_caps passes a string that lives for good
+static void onAllocFailed(size_t size, uint32_t caps, const char *fn) {
+  uint32_t n = ++allocFails;
+  lastFailSize = (uint32_t)size;
+  lastFailCaps = caps;
+  lastFailFn = fn;
+  if (n <= 20 || n % 100 == 0)
+    esp_rom_printf("[mem] allocation failed #%u: %u bytes, %s, in %s\n", (unsigned)n, (unsigned)size,
+                   (caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : (caps & MALLOC_CAP_INTERNAL) ? "internal" : "any", fn ? fn : "?");
+}
+
+// Which part of the screen loop took longest since the last [mem] line (v3.1.24): a few clock reads a pass.
+enum { LP_NET, LP_RADIO, LP_TICK, LP_MAP, LP_DEMO, LP_LOG, LP_PUBLISH, LP_BOARD, LP_DRAW, LP_COUNT };
+static const char *const LP_NAME[LP_COUNT] = {"network events", "radio data", "radio tick", "map update", "demo",
+                                              "log line", "settings publish", "touch", "drawing the screen"};
+static uint32_t lpMax[LP_COUNT] = {0};
+static inline void lpMark(int part, uint32_t &t0) {
+  uint32_t now = millis(), d = now - t0;
+  if (d > lpMax[part]) lpMax[part] = d;
+  t0 = now;
+}
+
 void setup() {
   mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);
+  heap_caps_register_failed_alloc_callback(onAllocFailed);
+  // The screen loop runs above the network task and the card worker (both priority 1 on this core): equal
+  // priorities take turns, so a tile decode could cut into a frame. The loop sleeps every pass, so they still
+  // get all the time the screen doesn't need. (Espressif's LCD FAQ and LVGL both advise this.)
+  vTaskPrioritySet(nullptr, 2);
   Serial.begin(115200);
   // Note: no global PSRAM malloc threshold. Wi-Fi/lwIP/WPA must stay in internal RAM on this build;
   // big app data is put in PSRAM explicitly (PStr, ExtAlloc, LVGL hooks, JSON allocator).
@@ -654,13 +787,16 @@ void setup() {
 
   radio.nowMs = [] { return plat.nowMs(); };
   radio.clockValid = [] { return net::timeValid(); };
+  radio.onRadioTime = [](uint32_t t) {
+    if (net::setTimeFromRadio(t)) radioOnlySync(true);  // times from the radio now line up with the clock
+  };
   radio.write = [](const std::vector<uint8_t> &f) { bleradio::write(f); };
   radio.onChange = [] {
     radioOnlySync();
     ui::radioChanged();
   };
   radio.onHeard = [](const st::HeardPkt &h) {
-    if (!model.cfg.radioOnly() || model.cfg.demo) return;  // only while CoreScope is off
+    if (!model.radioFeedsMap()) return;  // only while CoreScope is off or unreachable
     st::bridgeHeard(model, radio, h);
     if (h.type == 4) lastNodesChange = millis();  // an advert may have added a node
   };
@@ -679,11 +815,15 @@ void setup() {
   plat.setBacklight(100);
 }
 
+static uint32_t loopMaxMs = 0;  // longest pass of the screen loop (without its sleep) since the last [mem] line
 void loop() {
   static uint32_t nextDemo = 0, lastPublish = 0;
+  uint32_t loopStart = millis();
   net::Event *e;
   int n = 0;
   while (n++ < 24 && net::poll(e)) handle(e);
+  uint32_t lp = loopStart;
+  lpMark(LP_NET, lp);
   bleradio::Event *be;
   // the radio's data: as much as fits in ~10 ms, so a burst (a sync, busy traffic) clears quickly
   // without starving the screen
@@ -693,29 +833,67 @@ void loop() {
     handleRadio(be);
     if (millis() - radioStart > 10) break;
   }
+  lpMark(LP_RADIO, lp);
   static uint32_t lastRadioTick = 0;
   if (millis() - lastRadioTick > 1000) {
     lastRadioTick = millis();
     radio.tick();
     maybeRestoreChats();
+    checkRadioFallback();
+  }
+  lpMark(LP_TICK, lp);
+  // Keep PSRAM from running out, whether or not a new tile arrives (before 3.1.26 the cache was only trimmed
+  // when one did, and below 400 KB none does).
+  static uint32_t lastTrim = 0;
+  if (millis() - lastTrim > 1000) {
+    lastTrim = millis();
+    trimTiles();
+  }
+  if (nodesDeferredSince && millis() - nodesDeferredSince > 60000) {  // a refresh that never finished
+    nodesDeferredSince = 0;
+    lastNodesChange = millis();
   }
   if (lastNodesChange && millis() - lastNodesChange > 800) {
     lastNodesChange = 0;
     ui::mapChanged();
   }
+  lpMark(LP_MAP, lp);
   if (model.cfg.demo && (int32_t)(millis() - nextDemo) >= 0) nextDemo = millis() + demo.tick(model, plat.nowMs());
+  lpMark(LP_DEMO, lp);
   static uint32_t lastMem = 0;
   if (millis() - lastMem > 30000) {
     lastMem = millis();
-    Serial.printf("[mem] internal free %u (largest %u, lowest %u)  psram free %u  nodes %u  radio frames lost %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)model.nodes.size(), (unsigned)bleradio::droppedFrames());
+    int slow = 0;
+    for (int i = 1; i < LP_COUNT; i++)
+      if (lpMax[i] > lpMax[slow]) slow = i;
+    Serial.printf("[mem] internal free %u (largest %u, lowest %u)  psram free %u (lowest %u)  nodes %u  tiles %u  chat msgs %u  radio frames lost %u"
+                  "  longest: map redraw %u ms, screen loop %u ms (slowest part: %s %u ms)  failed allocations %u",
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM), (unsigned)model.nodes.size(), (unsigned)tileCache.size(),
+                  (unsigned)model.chatCount(), (unsigned)bleradio::droppedFrames(), (unsigned)ui::mapRedrawMaxMs(), (unsigned)loopMaxMs, LP_NAME[slow],
+                  (unsigned)lpMax[slow], (unsigned)allocFails.load());
+    if (allocFails.load()) {
+      uint32_t caps = lastFailCaps.load();
+      const char *fn = lastFailFn.load();
+      Serial.printf(" (latest: %u bytes, %s, in %s)", (unsigned)lastFailSize.load(),
+                    (caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : (caps & MALLOC_CAP_INTERNAL) ? "internal" : "any", fn ? fn : "?");
+    }
+    Serial.println();
+    loopMaxMs = 0;
+    memset(lpMax, 0, sizeof lpMax);
   }
+  lpMark(LP_LOG, lp);
   if (millis() - lastPublish > 5000) {
     lastPublish = millis();
     store::publish(dcfg, lists, plat.connMsg());
   }
+  lpMark(LP_PUBLISH, lp);
   board::loop();
+  lpMark(LP_BOARD, lp);
   uint32_t wait = lv_timer_handler();
+  lpMark(LP_DRAW, lp);
+  uint32_t pass = millis() - loopStart;
+  if (pass > loopMaxMs) loopMaxMs = pass;
   delay(wait > 5 ? 5 : (wait ? wait : 1));
 }

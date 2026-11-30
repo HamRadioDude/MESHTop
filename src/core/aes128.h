@@ -1,6 +1,6 @@
 // AES-128 block decryption (ECB) for reading MeshCore group-channel packets, plus HMAC-SHA256.
 // Our own compact implementation of FIPS-197 (inverse cipher), portable C++ so the simulator and
-// the panel share it. Only decryption is needed: ScopeThing never builds encrypted packets itself.
+// the panel share it. Only decryption is needed: MESHtop never builds encrypted packets itself.
 #pragma once
 #include <cstdint>
 #include <cstring>

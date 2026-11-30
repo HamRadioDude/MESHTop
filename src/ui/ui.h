@@ -1,4 +1,4 @@
-// ScopeThing panel UI (LVGL 9.1). Platform-agnostic: runs on the CrowPanel and in the desktop simulator.
+// MESHtop UI (LVGL 9.1). Platform-agnostic: runs on the CrowPanel and in the desktop simulator.
 #pragma once
 #include <string>
 #include <vector>
@@ -24,6 +24,8 @@ void onRoute(const st::Route &r);
 void onAlert(const st::Alert &a);
 void onChatMsg(const std::string &channel, const st::ChatMsg &m);
 void mapChanged();       // new tiles or directory/My Nodes changes: re-bake the map
+uint32_t mapRedrawMaxMs();  // longest map redraw (ms) since the last call; resets
+void mapFallbackChanged();  // the map started or stopped using your radio because CoreScope is unreachable
 void configChanged();    // area / radius / style changed: recenter
 void channelsChanged();  // channel list arrived
 void historyChanged(const std::string &channel);
@@ -38,16 +40,23 @@ void showDataSource();      // the data source choices (STATUS > Data > Change)
 void showDimChoice();      // screen dimming choices (STATUS > Dimming)
 void closeChooser();       // simulator: close the data source / dimming chooser
 void selectPersonForTest(const std::string &key);  // simulator: MESH > People, this contact selected
-void focusResultForTest(int which);  // simulator: as if Neighbours (1), Command (2) or Find a route (3) was tapped
+void focusResultForTest(int which);
+// MESHtop Desktop's tour: open a chat, type into the message box as if by hand, and send it
+void tourOpenChat(const std::string &convId);
+void tourType(const std::string &text);  // opens the message box the first time
+void tourSend();  // simulator: as if Neighbours (1), Command (2) or Find a route (3) was tapped
 void goIdleNow();  // simulator: act as if untouched for the idle time (back to the map, dimmed)
 bool isIdle();
 void toggleTrafficPanel();  // simulator: fold or unfold the map's live traffic panel
 bool trafficPanelFolded();
 void showSetup(bool on, const char *ssid);
+void showWifiSetup();  // the on-screen Wi-Fi picker without the setup hotspot (STATUS > Wi-Fi)
 void themeChanged();
 void radioChanged();
 void radioResult(bool ok, const std::string &text);  // toast from the companion client
 void showRadioSection(const char *name);
+int chatterJoinStateForTest(const std::string &name);  // simulator checks
+void peopleSearch(const std::string &text);  // MESH > People: search by name or the start of an ID ("" clears)
 void radioOpenConvFor(const std::string &convId);  // simulator: open a radio conversation
 void showDiscovery();          // simulator: run "Who can hear me?" and open its sheet
 void discoveryToMap();         // simulator: pin its answers on the map

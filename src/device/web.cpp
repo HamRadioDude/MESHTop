@@ -56,6 +56,36 @@ static String select(const char *name, const char *label, const std::string &v, 
   return s + "</select></label>";
 }
 
+// Public CoreScope servers run by local meshes. Checked against MESHtop's API (Nov 2026).
+static const std::vector<std::pair<const char *, const char *>> KNOWN_SERVERS = {
+    {"https://corescope.chicagolandmesh.org", "Chicagoland Mesh (Chicago, IL)"},
+    {"https://analyzer.cascadiamesh.org", "CascadiaMesh (Pacific Northwest: Portland, Eugene)"},
+    {"https://corescope.mspmesh.org", "MSP Mesh (Minneapolis-St. Paul, MN)"},
+    {"https://analyzer.meshcore.cz", "MeshCore CZ (Czech Republic)"},
+    {"https://core.eastmesh.au", "EastMesh (East Coast Australia)"},
+};
+
+// A list of known servers, plus "Not listed" to type your own. The address box is what gets saved, so the page
+// still works without scripts: the list only fills the box in.
+static String serverPicker(const std::string &v) {
+  std::string cur = v;
+  while (!cur.empty() && cur.back() == '/') cur.pop_back();
+  bool known = false;
+  String s = "<label>CoreScope server<select id=srvpick onchange=\"var b=document.getElementById('srvbox'),i=document.getElementById('srv');"
+             "if(this.value){i.value=this.value;b.style.display='none'}else{b.style.display='';i.focus()}\">";
+  for (auto &o : KNOWN_SERVERS) {
+    bool sel = cur == o.first;
+    known |= sel;
+    s += String("<option value=\"") + o.first + "\"" + (sel ? " selected" : "") + ">" + o.second + "</option>";
+  }
+  s += String("<option value=\"\"") + (known ? "" : " selected") + ">Not listed: enter it here</option></select></label>";
+  s += String("<div id=srvbox") + (known ? " style='display:none'" : "") + "><label>Server address<input id=srv name='server' value=\"" +
+       esc(v) + "\" placeholder='https://corescope.example.org'></label></div>";
+  s += "<p class=h>Pick your region's CoreScope. Not on the list? Choose \"Not listed\" and type its address (ask your local "
+       "mesh group). No CoreScope near you? Set Data source to \"My radio only\".</p>";
+  return s;
+}
+
 static const char *CSS =
     "<style>body{margin:0;background:#0A0E13;color:#E6EDF3;font:16px system-ui,sans-serif}main{max-width:640px;margin:auto;padding:16px}"
     "h1{font-size:24px;margin:8px 0 2px}h1 span{color:#39D0FF}h2{font-size:14px;letter-spacing:.08em;color:#9FB0C2;margin:26px 0 8px;border-top:1px solid #1C2633;padding-top:16px}"
@@ -135,7 +165,7 @@ static void handleRoot() {
               {{"both", "CoreScope and my radio"}, {"corescope", "CoreScope only (no radio)"}, {"radio", "My radio only (CoreScope off)"}});
   h += "<p class=h>My radio only never contacts CoreScope. The map shows your radio's contacts and the packets it hears; FEED and CHATTER are hidden.</p>";
   h += "<h2>WHERE TO WATCH</h2>";
-  h += text("server", "CoreScope server", s.server, "The CoreScope instance for your region, e.g. https://corescope.chicagolandmesh.org");
+  h += serverPicker(s.server);
   h += text("area", "Area", s.area, "City, zip code, or \"lat, lon\". Example: Naperville, IL  or  41.88, -87.63");
   h += numF("radius", "Radius (miles)", s.radiusMi, 5, 300);
   h += text("rpt", "Watch one repeater (optional)", s.watchRepeater, "Repeater name. When set, only traffic through that repeater is shown.");
@@ -283,6 +313,11 @@ void begin() {
   server.begin();
 }
 
+// Called by the network task, and also from INSIDE its long downloads (readBody in net_int.h, between node
+// pages in net.cpp) so the page isn't stuck behind a big node list. So a handler runs in the middle of another
+// network call and must stay quick and never make a network call itself: hand work to the network task
+// with net::post() (as /save and /rm do). Reading the card is fine (FatFs has its own lock); /wifireset
+// restarts the panel, so nothing is left half done.
 void loop() {
   if (started) server.handleClient();
 }

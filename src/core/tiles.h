@@ -12,8 +12,15 @@
 
 namespace st {
 
-// Decode a 256x256 PNG or JPEG map tile into RGB888 (256 * 256 * 3 bytes). False if it isn't one.
-bool decodeTileRGB(const uint8_t *data, size_t len, uint8_t *rgb);
+// Why a decode failed. Only Bad means the file itself is damaged (cut short or garbled): NoMem and
+// Unsupported files must never be deleted.
+enum class Decode { Ok, Bad, NoMem, Unsupported };
+// The size the decode buffer must have: the picture is 256 * 256 * 3 bytes, but the PNG decoder first
+// inflates the file's rows into the same buffer, up to 256 * (1 + 256 * 4) bytes (RGBA).
+constexpr size_t TILE_WORK_BYTES = 256 * (1 + 256 * 4);
+// Decode a 256x256 PNG or JPEG map tile into RGB888: the first 256 * 256 * 3 bytes of rgb, which must be
+// TILE_WORK_BYTES long. False if it isn't one.
+bool decodeTileRGB(const uint8_t *data, size_t len, uint8_t *rgb, Decode *why = nullptr);
 // Average brightness 0..255. A tile drawn dark already (a CARTO-dark pack, say) isn't darkened again at night.
 int tileBrightness(const uint8_t *rgb);
 // gzip (RFC 1952) -> bytes

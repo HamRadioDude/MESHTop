@@ -94,6 +94,11 @@ bool poll(Event *&e);  // UI thread
 void request(Req *r);  // UI thread
 void post(Event *e);   // network task
 void dropTiles();      // forget queued tile requests (view changed)
+// Map tile pictures (256 x 256 RGB565, 128 KB each). A handed-back buffer is kept for the next tile (up to 2
+// spare) instead of going back to PSRAM, so a day of map use doesn't break PSRAM into small pieces.
+uint16_t *tilePixTake();
+void tilePixGive(uint16_t *pix, bool keepSpare = true);
+void tilePixDropSpares();  // free the kept spares (PSRAM is low)  // keepSpare=false: really free it (PSRAM is low)
 uint32_t currentTileGen();
 // SD card helpers for the settings web page (network task)
 std::vector<std::string> sdListFiles(const std::string &dir);
@@ -106,6 +111,7 @@ std::string netInfo();
 std::string cardInfo();  // STATUS "Map card": free space, map packs, tiles saved
 std::string settingsUrl();
 bool timeValid();
+bool setTimeFromRadio(uint32_t unixSeconds);  // true if the panel's clock was set from it
 // true while Wi-Fi is scanning or joining a network (Bluetooth backs off so they don't fight over the antenna)
 bool wifiBusy();
 

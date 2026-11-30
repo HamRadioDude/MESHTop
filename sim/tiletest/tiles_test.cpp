@@ -10,6 +10,10 @@
 
 #include "core/tiles.h"
 #include "lvgl.h"
+#define LODEPNG_NO_COMPILE_CPP
+extern "C" {
+#include "src/libs/lodepng/lodepng.h"
+}
 
 static int fails = 0;
 static void check(bool ok, const std::string &what) {
@@ -47,23 +51,39 @@ int main() {
     std::vector<uint8_t> gz = slurp(D + "blob.gz"), raw = slurp(D + "blob.raw"), out;
     check(st::gunzip(gz.data(), gz.size(), out) && out == raw, "gzip decompresses");
   }
+  {  // a file cut short (half-written by a crash) is "damaged"; nothing else may be called that
+    std::vector<uint8_t> in = slurp(D + "pix_rgb.png");
+    static uint8_t px[st::TILE_WORK_BYTES];
+    int wrong = 0;
+    for (size_t cut : {in.size() - 1, in.size() - 12, in.size() / 2, (size_t)40}) {
+      st::Decode why = st::Decode::Ok;
+      bool ok = st::decodeTileRGB(in.data(), cut, px, &why);
+      if (ok || why != st::Decode::Bad) wrong++;
+    }
+    std::vector<uint8_t> j = slurp(D + "pix_jpg.jpg");
+    st::Decode why = st::Decode::Ok;
+    if (st::decodeTileRGB(j.data(), j.size() / 2, px, &why) || why != st::Decode::Bad) wrong++;
+    check(wrong == 0, "files cut short are reported as damaged (" + std::to_string(wrong) + " wrong)");
+    why = st::Decode::Bad;
+    check(st::decodeTileRGB(in.data(), in.size(), px, &why) && why == st::Decode::Ok, "an intact file is reported as fine");
+  }
   // big / jpg / dark: from the reference library. mappack / mappack-dark: made by tools/mappack
   // (make-map-pack.mjs, light and dark styles), when tools/mappack/test/run-test.sh has been run.
   {  // decoded pixels match PIL's, for every PNG colour type and a JPEG
-    static uint8_t px[256 * 256 * 3];
-    for (const char *k : {"rgb", "pal", "rgba", "gray", "jpg"}) {
+    static uint8_t px[st::TILE_WORK_BYTES];
+    for (const char *k : {"rgb", "pal", "rgba", "gray", "jpg", "pal1", "pal2", "pal4", "gray1", "gray2", "gray4"}) {
       std::string f = D + "pix_" + k + (std::string(k) == "jpg" ? ".jpg" : ".png");
       std::ifstream a(f, std::ios::binary), b(D + "pix_" + k + ".rgb", std::ios::binary);
       std::vector<uint8_t> in((std::istreambuf_iterator<char>(a)), {}), ref((std::istreambuf_iterator<char>(b)), {});
-      bool dec = !in.empty() && ref.size() == sizeof px && st::decodeTileRGB(in.data(), in.size(), px);
+      bool dec = !in.empty() && ref.size() == (size_t)(256 * 256 * 3) && st::decodeTileRGB(in.data(), in.size(), px);
       long diff = 0;
       int worst = 0;
-      for (size_t i = 0; dec && i < sizeof px; i++) {
+      for (size_t i = 0; dec && i < (size_t)(256 * 256 * 3); i++) {
         int d = abs((int)px[i] - (int)ref[i]);
         diff += d;
         worst = std::max(worst, d);
       }
-      double mean = dec ? (double)diff / sizeof px : 999;
+      double mean = dec ? (double)diff / (size_t)(256 * 256 * 3) : 999;
       bool jpeg = std::string(k) == "jpg";
       check(dec && (jpeg ? mean < 4 : worst == 0), std::string("pixels of a ") + k + " tile match the reference (mean diff " +
                                                        std::to_string(mean).substr(0, 5) + ", worst " + std::to_string(worst) + ")");
@@ -112,9 +132,9 @@ int main() {
       continue;
     }
     if (made) {  // every tile decodes, and the panel tells the dark style from the light one
-      static uint8_t px[256 * 256 * 3];
+      static uint8_t px[st::TILE_WORK_BYTES];
       std::ifstream ex2(D + name + ".expect");
-      int dec = 0, total = 0, darkN = 0;
+      int dec = 0, total = 0, darkN = 0, same = 0;
       while (std::getline(ex2, line)) {
         std::istringstream ss(line);
         int z;
@@ -128,10 +148,18 @@ int main() {
         if (st::decodeTileRGB(got.data(), got.size(), px)) {
           dec++;
           darkN += st::tileBrightness(px) < 100;
+          // the same pixels as lodepng (the decoder used before 3.1.18)
+          unsigned char *o = nullptr;
+          unsigned w = 0, h = 0;
+          if (lodepng_decode24(&o, &w, &h, got.data(), got.size()) == 0 && o) {
+            same += !memcmp(((lv_draw_buf_t *)o)->data, px, (size_t)(256 * 256 * 3));
+            lv_draw_buf_destroy((lv_draw_buf_t *)o);
+          }
         }
       }
       bool wantDark = std::string(name) == "mappack-dark";
       check(total > 0 && dec == total, std::string(name) + ": every tile decodes (" + std::to_string(dec) + "/" + std::to_string(total) + ")");
+      check(same == total, std::string(name) + ": pixels match lodepng exactly (" + std::to_string(same) + "/" + std::to_string(total) + ")");
       check(wantDark ? darkN == total : darkN == 0, std::string(name) + (wantDark ? ": all seen as dark (not darkened again at night)"
                                                                           : ": all seen as light (darkened at night)") +
                                                          " (" + std::to_string(darkN) + " dark of " + std::to_string(total) + ")");
@@ -140,7 +168,7 @@ int main() {
     }
     // a real picture from it decodes; brightness tells a dark pack from a light one
     std::vector<uint8_t> t;
-    static uint8_t rgb[256 * 256 * 3];
+    static uint8_t rgb[st::TILE_WORK_BYTES];
     bool dec = pm.get(6, 16, 23, t) && st::decodeTileRGB(t.data(), t.size(), rgb);
     int br = dec ? st::tileBrightness(rgb) : -1;
     bool dark = std::string(name) == "dark";

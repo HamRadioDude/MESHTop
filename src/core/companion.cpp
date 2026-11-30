@@ -16,6 +16,7 @@ enum : uint8_t {
   CMD_SEND_TXT_MSG = 2,
   CMD_SEND_CHANNEL_TXT_MSG = 3,
   CMD_GET_CONTACTS = 4,
+  CMD_GET_DEVICE_TIME = 5,
   CMD_SET_DEVICE_TIME = 6,
   CMD_SEND_SELF_ADVERT = 7,
   CMD_SET_ADVERT_NAME = 8,
@@ -40,6 +41,7 @@ enum : uint8_t {
   CMD_SEND_BINARY_REQ = 50,
   CMD_SEND_PATH_DISCOVERY_REQ = 52,
   CMD_SEND_CONTROL_DATA = 55,  // v8+
+  CMD_SET_PATH_HASH_MODE = 61,  // v10+ (firmware 1.14): {61, 0, mode}
   CMD_GET_STATS = 56,          // v8+, second byte = stats type
 
   RESP_OK = 0,
@@ -51,6 +53,7 @@ enum : uint8_t {
   RESP_SENT = 6,
   RESP_CONTACT_MSG_RECV = 7,
   RESP_CHANNEL_MSG_RECV = 8,
+  RESP_CURR_TIME = 9,
   RESP_NO_MORE_MESSAGES = 10,
   RESP_BATT_AND_STORAGE = 12,
   RESP_DEVICE_INFO = 13,
@@ -170,6 +173,7 @@ void Companion::pump() {
   write(c.bytes);
 }
 void Companion::done() {
+  if (!outbox_.empty() && outbox_.front().kind == K_CHANNEL && chanReadsLeft_ > 0) chanReadsLeft_--;  // a slot read back (or empty)
   if (!outbox_.empty()) outbox_.pop_front();
   inFlight_ = false;
   pump();
@@ -180,6 +184,8 @@ void Companion::connected() {
   inFlight_ = false;
   contacts.clear();
   channels.clear();
+  chanReadsLeft_ = -1;  // the list is being read again: no adding channels until it's complete
+  dupWarned_ = false;
   selfInfoValid = false;
   setState(R_SYNCING, "Connected, syncing...");
   queue({{CMD_DEVICE_QUERY, 3}, K_QUERY});
@@ -190,6 +196,8 @@ void Companion::connected() {
     std::vector<uint8_t> t = {CMD_SET_DEVICE_TIME};
     put32(t, (uint32_t)(now() / 1000));
     queue({t, K_TIME});
+  } else if (onRadioTime) {
+    queue({{CMD_GET_DEVICE_TIME}, K_GETTIME});  // no internet time yet: take the radio's clock
   }
   queue({{CMD_GET_CONTACTS}, K_CONTACTS});
 }
@@ -463,8 +471,55 @@ void Companion::setChannelSlot(int idx, const std::string &name, const uint8_t s
       std::string id = "c:" + std::to_string(idx);
       convs.erase(std::remove_if(convs.begin(), convs.end(), [&](const Conv &c) { return c.id == id; }), convs.end());
     }
+    markDuplicates();
     if (onChange) onChange();
   });
+  // Then read that slot back, whatever the reply was. If the radio's "OK" is lost over Bluetooth the radio has
+  // saved the channel while the panel thinks it failed; a second try then took another slot (two #nwburbs).
+  if (state == R_READY || state == R_SYNCING) queue({{CMD_GET_CHANNEL, (uint8_t)idx}, K_CHANNEL, idx});
+}
+bool Companion::channelBusy() const {
+  for (auto &c : outbox_)
+    if (c.kind == K_CHANNEL) return true;
+  return false;
+}
+RChannel *Companion::channelByKey(const uint8_t secret[16]) {
+  for (auto &c : channels)
+    if (!memcmp(c.secret, secret, 16)) return &c;
+  return nullptr;
+}
+bool Companion::canAddChannel() {
+  if (!channelsReady()) {  // half-read list: an occupied slot could look free and get overwritten
+    toast(false, "Still reading your radio's channels. Try again in a moment.");
+    return false;
+  }
+  if (channelBusy()) {
+    toast(false, "Still saving the last channel change. Try again in a moment.");
+    return false;
+  }
+  return true;
+}
+// The same channel (same key) in two slots splits its messages between two chats, and repeats of what you send
+// go uncounted. Mark them, and say so once per connection.
+void Companion::markDuplicates() {
+  std::string first;
+  for (auto &c : channels) {
+    c.dupOf = -1;
+    for (auto &o : channels)
+      if (o.idx < c.idx && !memcmp(o.secret, c.secret, 16)) {
+        c.dupOf = o.idx;
+        break;
+      }
+    if (c.dupOf >= 0 && first.empty()) first = c.name;
+  }
+  if (!first.empty() && channelsReady() && !dupWarned_) {
+    dupWarned_ = true;
+    toast(false, first + " is on your radio twice. Remove the extra copy in Channels.");
+  }
+}
+static std::string lowerStr(std::string s) {
+  for (auto &ch : s) ch = (char)tolower((unsigned char)ch);
+  return s;
 }
 bool Companion::addHashtagChannel(const std::string &raw) {
   std::string name;
@@ -473,27 +528,33 @@ bool Companion::addHashtagChannel(const std::string &raw) {
   if (name.empty() || name == "#") return false;
   if (name[0] != '#') name = "#" + name;
   if (name.size() > 31) name = name.substr(0, 31);
+  uint8_t k[16];
+  hashtagKey(name, k);
+  // the same key under any name (the phone app may have saved it as "NWBurbs"), or the same name with another key
+  if (RChannel *c = channelByKey(k)) {
+    toast(true, name + " is already on your radio" + (c->name != name ? " (as " + c->name + ")" : ""));
+    return false;
+  }
   for (auto &c : channels)
-    if (c.name == name) {
-      toast(true, name + " is already on your radio");
+    if (lowerStr(c.name) == name) {
+      toast(false, "A different channel called " + c.name + " is already on your radio. Remove it first.");
       return false;
     }
+  if (!canAddChannel()) return false;
   int slot = freeChannelSlot();
   if (slot < 0) {
     toast(false, "All channel slots are full. Remove one first.");
     return false;
   }
-  uint8_t k[16];
-  hashtagKey(name, k);
   setChannelSlot(slot, name, k, "Joined " + name);
   return true;
 }
 bool Companion::addPublicChannel() {
-  for (auto &c : channels)
-    if (c.kind == CK_PUBLIC) {
-      toast(true, "Public is already on your radio");
-      return false;
-    }
+  if (channelByKey(PUBLIC_CHANNEL_KEY)) {
+    toast(true, "Public is already on your radio");
+    return false;
+  }
+  if (!canAddChannel()) return false;
   int slot = freeChannelSlot();
   if (slot < 0) {
     toast(false, "All channel slots are full. Remove one first.");
@@ -504,6 +565,11 @@ bool Companion::addPublicChannel() {
 }
 bool Companion::addPrivateChannel(const std::string &name, const uint8_t secret[16], bool created) {
   if (name.empty()) return false;
+  if (RChannel *c = channelByKey(secret)) {  // a share link opened twice
+    toast(true, "That channel is already on your radio (as " + c->name + ")");
+    return false;
+  }
+  if (!canAddChannel()) return false;
   int slot = freeChannelSlot();
   if (slot < 0) {
     toast(false, "All channel slots are full. Remove one first.");
@@ -889,6 +955,15 @@ void Companion::setTxPower(int dbm) {
            if (onChange) onChange();
          });
 }
+void Companion::setPathHashSize(int bytes) {
+  if (pathHashMode < 0 || bytes < 1 || bytes > 3) return;
+  int mode = bytes - 1;
+  simple({CMD_SET_PATH_HASH_MODE, 0, (uint8_t)mode}, "Path hash size set to " + std::to_string(bytes) + (bytes == 1 ? " byte" : " bytes"),
+         "The radio didn't accept that path hash size", [this, mode]() {
+           pathHashMode = mode;
+           if (onChange) onChange();
+         });
+}
 void Companion::setLocation(bool share, double lat, double lon) {
   if (share) {
     std::vector<uint8_t> v = {CMD_SET_ADVERT_LATLON};
@@ -1151,8 +1226,14 @@ void Companion::rxLog(const uint8_t *d, size_t n) {
     if (plain.size() < 6) return;
     uint32_t ts = (uint32_t)plain[0] | (uint32_t)plain[1] << 8 | (uint32_t)plain[2] << 16 | (uint32_t)plain[3] << 24;
     std::string text((const char *)&plain[5], strnlen((const char *)&plain[5], plain.size() - 5));
-    Conv *c = conv("c:" + std::to_string(ch.idx));
-    if (c) {
+    // the chat of this slot, and of any other slot holding the same channel (a duplicate): what you sent may be
+    // in either
+    std::vector<Conv *> look;
+    if (Conv *c0 = conv("c:" + std::to_string(ch.idx))) look.push_back(c0);
+    for (auto &o : channels)
+      if (o.idx != ch.idx && !memcmp(o.secret, ch.secret, 16))
+        if (Conv *c1 = conv("c:" + std::to_string(o.idx))) look.push_back(c1);
+    for (Conv *c : look) {
       for (int k = (int)c->msgs.size() - 1; k >= 0 && k >= (int)c->msgs.size() - 30; k--) {
         RMsg &m = c->msgs[k];
         if (m.sentTs != ts) continue;
@@ -1414,6 +1495,7 @@ void Companion::frame(const uint8_t *d, size_t n) {
         model = cstr(d + 20, 40);
         fwVersion = cstr(d + 60, 20);
       }
+      pathHashMode = (n >= 82 && d[81] <= 2) ? d[81] : -1;
       done();
       break;
     case RESP_SELF_INFO:
@@ -1459,6 +1541,7 @@ void Companion::frame(const uint8_t *d, size_t n) {
       bool first = state == R_SYNCING && channels.empty();
       done();
       if (first) {
+        chanReadsLeft_ = maxChannels;
         for (int i = 0; i < maxChannels; i++) queue({{CMD_GET_CHANNEL, (uint8_t)i}, K_CHANNEL, i});
         queue({{CMD_GET_BATT_AND_STORAGE}, K_BATT});
         syncNow();
@@ -1480,8 +1563,17 @@ void Companion::frame(const uint8_t *d, size_t n) {
           channels.push_back(ch);
           std::sort(channels.begin(), channels.end(), [](const RChannel &a, const RChannel &b) { return a.idx < b.idx; });
           channelConv(idx, name);
+        } else {  // an empty slot: no chat for it (one was left behind when a slot emptied outside a remove)
+          std::string id = "c:" + std::to_string(idx);
+          convs.erase(std::remove_if(convs.begin(), convs.end(), [&](const Conv &c) { return c.id == id; }), convs.end());
         }
       }
+      done();  // first: the last slot read makes channelsReady() true for the duplicate check
+      markDuplicates();
+      if (channelsReady() && onChange) onChange();  // not once per slot while the whole list is read
+      break;
+    case RESP_CURR_TIME:
+      if (n >= 5 && onRadioTime) onRadioTime(u32(d + 1));
       done();
       break;
     case RESP_BATT_AND_STORAGE:

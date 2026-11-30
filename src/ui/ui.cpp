@@ -1,4 +1,4 @@
-// ScopeThing panel UI: shell (top bar, tabs), FEED, CHANNELS, MY NODES, STATUS, Find node, Alerts.
+// MESHtop UI: shell (top bar, tabs), FEED, CHANNELS, MY NODES, STATUS, Find node, Alerts.
 #include "ui.h"
 
 #include <algorithm>
@@ -509,7 +509,8 @@ static void renderFeed() {
 }
 
 // ================================================================ CHANNELS
-static lv_obj_t *chanList, *chanName, *chanSub, *msgList, *msgEmpty, *chanMuteBtn;
+static lv_obj_t *chanList, *chanName, *chanSub, *msgList, *msgEmpty, *chanMuteBtn, *chanJoinBtn;
+static void updateJoinBtn();
 static std::string curChan;  // channel name as listed
 struct CRow {
   lv_obj_t *box, *name, *last, *ago, *badge;
@@ -546,11 +547,11 @@ static void buildChannels(lv_obj_t *s) {
   lv_obj_set_size(pane, SCR_W - 270, MAIN_H);
   chanName = mkLabel(pane, F20, C_TEXT, "Channels");
   lv_obj_set_pos(chanName, 16, 8);
-  lv_obj_set_width(chanName, SCR_W - 270 - 16 - 150);
+  lv_obj_set_width(chanName, SCR_W - 270 - 16 - 150 - 158);
   oneLine(chanName);
   chanSub = mkLabel(pane, F12, C_DIM, "Pick a channel");
   lv_obj_set_pos(chanSub, 16, 34);
-  lv_obj_set_width(chanSub, SCR_W - 270 - 16 - 150);
+  lv_obj_set_width(chanSub, SCR_W - 270 - 16 - 150 - 158);
   oneLine(chanSub);
   // Mute: no alerts or sounds from this channel (keywords and @mentions included), here and on the radio
   chanMuteBtn = mkBtn(pane, LV_SYMBOL_BELL "  Mute", [](lv_event_t *) {
@@ -563,6 +564,15 @@ static void buildChannels(lv_obj_t *s) {
   }, nullptr, C_BTN, C_TEXT, F14);
   lv_obj_set_size(chanMuteBtn, 120, 38);
   lv_obj_align(chanMuteBtn, LV_ALIGN_TOP_RIGHT, -12, 8);
+  // Join this channel on your own radio (only shown with a radio connected, for Public and #names)
+  chanJoinBtn = mkBtn(pane, LV_SYMBOL_PLUS "  Join on radio", [](lv_event_t *) {
+    if (chatterJoinState(curChan) == 0) chatterJoin(curChan);
+    else if (chatterJoinState(curChan) == 1) radioToastCb(true, curChan + " is on your radio: see MESH > Chats");
+    touched();
+  }, nullptr, C_ACC, T.onAcc, F14);
+  lv_obj_set_size(chanJoinBtn, 150, 38);
+  lv_obj_align(chanJoinBtn, LV_ALIGN_TOP_RIGHT, -12 - 120 - 8, 8);
+  lv_obj_add_flag(chanJoinBtn, LV_OBJ_FLAG_HIDDEN);
   msgList = mkScroll(pane, 0, 56, SCR_W - 270, MAIN_H - 56);
   lv_obj_set_style_pad_all(msgList, 10, 0);
   lv_obj_set_style_pad_row(msgList, 8, 0);
@@ -655,6 +665,17 @@ static MRow &msgRow(size_t i) {
   }
   return msgRows[i];
 }
+static void updateJoinBtn() {
+  if (!chanJoinBtn) return;
+  int st = curChan.empty() ? -1 : chatterJoinState(curChan);
+  if (st < 0) {
+    lv_obj_add_flag(chanJoinBtn, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  lv_obj_remove_flag(chanJoinBtn, LV_OBJ_FLAG_HIDDEN);
+  setBtnText(chanJoinBtn, st ? LV_SYMBOL_OK "  On your radio" : LV_SYMBOL_PLUS "  Join on radio");
+  setBtnColors(chanJoinBtn, st ? C_BTN : C_ACC, st ? C_DIM : T.onAcc);
+}
 static void renderMessages(bool toEnd) {
   if (curChan.empty() && !M->channels.empty()) curChan = M->channels[0].name;
   size_t n = 0;
@@ -691,6 +712,7 @@ static void renderMessages(bool toEnd) {
     setBtnColors(chanMuteBtn, muted ? 0xFFB547 : C_BTN, muted ? 0x0A0E13 : C_TEXT);
   }
   hide(chanMuteBtn, curChan.empty());
+  updateJoinBtn();
   for (size_t i = n; i < msgRows.size(); i++) hide(msgRows[i].box, true);
   lv_label_set_text(msgEmpty, curChan.empty() ? "Channels appear once CoreScope sends them." : "No recent messages on this channel.");
   hide(msgEmpty, n > 0);
@@ -843,13 +865,16 @@ static void buildStatus(lv_obj_t *s) {
     lv_obj_set_pos(l, 14, 10 + i * 23);
     stInfo[i] = mkLabel(info, F14, C_TEXT, "-");
     lv_obj_set_pos(stInfo[i], 100, 10 + i * 23);
-    lv_obj_set_width(stInfo[i], i == 0 || i == 6 ? 262 : 356);
+    lv_obj_set_width(stInfo[i], i == 0 || i == 4 || i == 6 ? 262 : 356);
     oneLine(stInfo[i]);
   }
   lv_obj_t *dsBtn = mkBtn(info, "Change", [](lv_event_t *) { showDataSource(); }, nullptr, C_BTN, C_ACC, F14);
   lv_obj_set_size(dsBtn, 86, 30);
   lv_obj_set_pos(dsBtn, 370, 4);
   // screen dimming when left alone (also on the settings page)
+  lv_obj_t *wifiBtn = mkBtn(info, "Wi-Fi", [](lv_event_t *) { showWifiSetup(); }, nullptr, C_BTN, C_ACC, F14);
+  lv_obj_set_size(wifiBtn, 86, 30);
+  lv_obj_set_pos(wifiBtn, 370, 96);
   lv_obj_t *dimBtn = mkBtn(info, "Dimming", [](lv_event_t *) { showDimChoice(); }, nullptr, C_BTN, C_ACC, F14);
   lv_obj_set_size(dimBtn, 86, 30);
   lv_obj_set_pos(dimBtn, 370, 142);
@@ -1444,7 +1469,8 @@ static void buildBanner() {
 
 // ================================================================ first-run Wi-Fi setup
 // Pick a network right on the panel (tap + type the password), or use the phone hotspot as plan B.
-static lv_obj_t *setupPanel, *setupQr, *setupSsid, *setupStatus, *setupList, *setupScanBtn;
+static lv_obj_t *setupPanel, *setupQr, *setupSsid, *setupStatus, *setupList, *setupScanBtn, *setupPhone, *setupSkip, *setupTitle;
+static bool setupHotspot = true;  // the MESHtop-Setup hotspot is up (first start); false when opened from STATUS
 static std::vector<WifiItem> wifiItems;
 static bool wifiTrying = false;
 static void wifiAsk(const std::string &ssid, bool secure) {
@@ -1502,8 +1528,8 @@ static void buildSetup() {
   setupPanel = mkBox(scr, C_BG);
   lv_obj_set_size(setupPanel, SCR_W, SCR_H);
   lv_obj_add_flag(setupPanel, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_t *t1 = mkLabel(setupPanel, F28, C_TEXT, "Welcome to MESHtop");
-  lv_obj_set_pos(t1, 24, 16);
+  setupTitle = mkLabel(setupPanel, F28, C_TEXT, "Welcome to MESHtop");
+  lv_obj_set_pos(setupTitle, 24, 16);
   lv_obj_t *t2 = mkLabel(setupPanel, F16, C_DIM, "Tap your Wi-Fi network and type its password.");
   lv_obj_set_pos(t2, 24, 54);
   setupStatus = mkLabel(setupPanel, F14, C_STAR, "");
@@ -1544,8 +1570,8 @@ static void buildSetup() {
   lv_obj_set_height(hidden, 44);
 
   // plan B: the phone hotspot
-  lv_obj_t *pb = mkLabel(setupPanel, F16, C_TEXT, "Or use your phone");
-  lv_obj_set_pos(pb, 540, 92);
+  setupPhone = mkLabel(setupPanel, F16, C_TEXT, "Or use your phone");
+  lv_obj_set_pos(setupPhone, 540, 92);
   setupQr = lv_qrcode_create(setupPanel);
   lv_qrcode_set_size(setupQr, 170);
   lv_qrcode_set_dark_color(setupQr, lv_color_hex(0x0A0E13));
@@ -1561,13 +1587,34 @@ static void buildSetup() {
   lv_obj_set_pos(ft, 520, 412);
   lv_obj_set_width(ft, 262);
   lv_label_set_long_mode(ft, LV_LABEL_LONG_WRAP);
+  // no Wi-Fi at all? Radio only works without it (the label becomes "Close" once radio only is on)
+  setupSkip = mkBtn(setupPanel, "Use without Wi-Fi (radio only)", [](lv_event_t *) {
+    bool justClose = M->cfg.radioOnly() || !setupHotspot;
+    showSetup(false, nullptr);
+    if (!justClose) {
+      P->setDataSource("radio");
+      showScreen(S_RADIO);
+    }
+  }, nullptr, C_BTN, C_ACC, F14);
+  lv_obj_set_pos(setupSkip, 520, 20);
+  lv_obj_set_size(setupSkip, 256, 44);
   hide(setupPanel, true);
+}
+void showWifiSetup() {  // from STATUS: the on-screen Wi-Fi picker, without the setup hotspot
+  showSetup(true, nullptr);
 }
 void showSetup(bool on, const char *ssid) {
   bool wasShown = setupShown;
   setupShown = on;
   if (ssid) setupSsidText = ssid;
   if (on) {
+    setupHotspot = ssid != nullptr;
+    hide(setupQr, !setupHotspot);
+    hide(setupSsid, !setupHotspot);
+    hide(setupPhone, !setupHotspot);
+    lv_label_set_text(setupTitle, setupHotspot ? "Welcome to MESHtop" : "Wi-Fi");
+    bool justClose = M->cfg.radioOnly() || !setupHotspot;
+    lv_label_set_text(lv_obj_get_child(setupSkip, 0), justClose ? LV_SYMBOL_CLOSE "  Close" : "Use without Wi-Fi (radio only)");
     std::string s = setupSsidText.empty() ? "MESHtop-Setup" : setupSsidText;
     std::string t = "Scan to join \"" + s + "\", then pick your Wi-Fi on the page that opens (or browse to 192.168.4.1).";
     lv_label_set_text(setupSsid, t.c_str());
@@ -1591,6 +1638,7 @@ void wifiStatus(const std::string &text, bool ok, bool trying) {
   lv_label_set_text(setupStatus, ((trying ? LV_SYMBOL_REFRESH "  " : ok ? LV_SYMBOL_OK "  " : LV_SYMBOL_WARNING "  ") + text).c_str());
   lv_obj_set_style_text_color(setupStatus, lv_color_hex(ok ? 0x3DDC97 : trying ? C_ACC : 0xFF7A59), 0);
   if (ok) radioToastCb(true, text);
+  if (ok && !trying && setupShown && !setupHotspot) showSetup(false, nullptr);  // joined from STATUS: done
 }
 
 // ================================================================ screens, idle, dimming
@@ -1850,6 +1898,11 @@ void mapChanged() {
   mapMarkDirty();
   mapRefreshCard();
 }
+void mapFallbackChanged() {
+  mapSourceChanged();
+  updateTopBar();
+  mapChanged();
+}
 void configChanged() {
   layoutTabs();
   mapSourceChanged();
@@ -1871,7 +1924,10 @@ void myNodesChanged() {
   mapMarkDirty();
 }
 void observersChanged() { obsDirty = true; }
-void radioChanged() { radioDirty(); }
+void radioChanged() {
+  radioDirty();
+  updateJoinBtn();
+}
 void radioResult(bool ok, const std::string &text) { radioToastCb(ok, text); }
 void showRadioSection(const char *name) {
   showScreen(S_RADIO);

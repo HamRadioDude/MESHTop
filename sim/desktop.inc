@@ -169,7 +169,7 @@ static bool localTile(int z, int x, int y, std::vector<uint8_t> &out) {
 
 // ---- PNG/JPEG -> RGB565, darkened for night the way the panel does it
 static bool decode(const std::vector<uint8_t> &data, bool invert, std::vector<uint16_t> &pix) {
-  static std::vector<uint8_t> rgb(256 * 256 * 3);
+  static std::vector<uint8_t> rgb(st::TILE_WORK_BYTES);
   if (data.empty() || !st::decodeTileRGB(data.data(), data.size(), rgb.data())) return false;
   if (invert && st::tileBrightness(rgb.data()) < 100) invert = false;  // drawn dark already
   pix.resize(256 * 256);
@@ -406,6 +406,247 @@ static void desktopStart(int argc, char **argv) {
   if (dt::startZoom) ui::mapSetView(model.center.lat, model.center.lon, dt::startZoom);
 }
 
+
+// ================================================================ tour mode: scripted demos to screen-record
+// F1..F7 play one demo each, F9 plays them all, Esc stops. The taps are real taps through the touch
+// input, shown with a ripple, so the screens react exactly as they would on the panel.
+namespace tour {
+struct Step {
+  uint32_t at;
+  std::function<void()> fn;
+};
+static std::deque<Step> steps;
+static uint32_t clock = 0, lastAt = 0;
+static bool running = false;
+static std::string name;
+struct Ripple {
+  int x, y;
+  uint32_t t;
+};
+static std::vector<Ripple> ripples;
+
+static void add(uint32_t delay, std::function<void()> fn) {
+  lastAt += delay;
+  steps.push_back({lastAt, std::move(fn)});
+}
+static void tapAt(uint32_t delay, int x, int y) {  // a real tap, with a ripple
+  add(delay, [x, y] {
+    mouseX = x;
+    mouseY = y;
+    mouseDown = true;
+    ripples.push_back({x, y, clock});
+  });
+  add(110, [] { mouseDown = false; });
+}
+static void typeText(uint32_t delay, const std::string &text) {  // as if by hand, a letter at a time
+  for (size_t i = 1; i <= text.size(); i++) {
+    std::string part = text.substr(0, i);
+    add(i == 1 ? delay : 170, [part] { ui::tourType(part); });
+  }
+}
+static void tab(uint32_t delay, int i) {  // the bottom tab bar: MAP FEED CHATTER MY NODES MESH STATUS
+  static const int xs[] = {66, 200, 333, 466, 600, 733};
+  tapAt(delay, xs[i], 462);
+}
+static void tidy(uint32_t delay) {
+  add(delay, [] { ui::tidyForScreenshot(); });
+}
+
+// ---- the demos
+static void mapDemo() {
+  tidy(0);
+  tab(300, 0);
+  add(200, [] { ui::mapRecenter(); });
+  add(7000, [] { ui::mapSetView(model.center.lat, model.center.lon, ui::mapZoomNow() + 1); });
+  add(2500, [] { ui::mapSetView(model.center.lat, model.center.lon, ui::mapZoomNow() + 1); });
+  add(5000, [] { ui::mapSetView(model.center.lat, model.center.lon, ui::mapZoomNow() - 2); });
+  add(5000, [] {});
+}
+static void sendDemo() {
+  tidy(0);
+  tab(300, 4);
+  add(900, [] {
+    ui::showRadioSection("chats");
+    ui::tourOpenChat("c:0");
+  });
+  add(0, [] {  // a third repeater in the radio's contacts, so all three have names
+    for (auto &ct : radio.contacts)
+      if (ct.name.str() == "Lakeview-RPT") return;
+    auto f = contactFrame(0x8A, 0x21, "Lakeview-RPT", 2, 2, 41.94, -87.64);
+    radio.frame(f.data(), f.size());
+  });
+  typeText(1600, "test");
+  add(900, [] { ui::tourSend(); });
+  add(1500, [] {  // three repeaters pass it on, heard by your radio
+    st::Conv *c = radio.conv("c:0");
+    const st::RChannel *pc = radio.channelByIdx(0);
+    if (!c || !pc) return;
+    for (auto &m : c->msgs)
+      if (m.mine && m.text == "test") {
+        std::string full = radio.selfName + ": test";
+        auto a = rxLogFrame(pc->secret, m.sentTs, full, {0x11}, 34, -64);
+        radio.frame(a.data(), a.size());
+      }
+  });
+  add(700, [] {
+    st::Conv *c = radio.conv("c:0");
+    const st::RChannel *pc = radio.channelByIdx(0);
+    if (!c || !pc) return;
+    for (auto &m : c->msgs)
+      if (m.mine && m.text == "test") {
+        auto a = rxLogFrame(pc->secret, m.sentTs, radio.selfName + ": test", {0x11, 0x44}, 12, -89);
+        radio.frame(a.data(), a.size());
+        auto b = rxLogFrame(pc->secret, m.sentTs, radio.selfName + ": test", {0x11, 0x44, 0x21}, -6, -104);
+        radio.frame(b.data(), b.size());
+      }
+  });
+  add(1600, [] {
+    st::Conv *c = radio.conv("c:0");
+    if (!c) return;
+    for (size_t k = 0; k < c->msgs.size(); k++)
+      if (c->msgs[k].mine && c->msgs[k].text == "test") ui::showHeardFor(c->id, k);
+  });
+  tidy(6000);
+  add(800, [] {  // someone else's message, heard several ways
+    const st::RChannel *pc = radio.channelByIdx(0);
+    if (!pc) return;
+    uint32_t ts = (uint32_t)(simNow() / 1000);
+    std::string full = "Sarah HT: copy, you're coming in strong";
+    auto a = rxLogFrame(pc->secret, ts, full, {0x44, 0x11}, 22, -88);
+    radio.frame(a.data(), a.size());
+    auto b = rxLogFrame(pc->secret, ts, full, {}, -26, -112);
+    radio.frame(b.data(), b.size());
+    queueChannelMsgTs(0, full, 22, 2, ts);
+    radio.syncNow();
+  });
+  add(2500, [] {
+    st::Conv *c = radio.conv("c:0");
+    if (!c) return;
+    for (size_t k = 0; k < c->msgs.size(); k++)
+      if (!c->msgs[k].mine && c->msgs[k].text == "copy, you're coming in strong") ui::showRouteFor(c->id, k);
+  });
+  tidy(7000);
+}
+static void chatterDemo() {
+  tidy(0);
+  tab(300, 2);
+  add(9000, [] {});
+}
+static void feedDemo() {
+  tidy(0);
+  tab(300, 1);
+  add(9000, [] {});
+}
+static void myNodesDemo() {
+  tidy(0);
+  tab(300, 3);
+  add(4000, [] {
+    if (model.myKeys.empty()) return;
+    st::Alert a;
+    a.kind = st::A_SILENT;
+    const st::Node *n = model.findKey(model.myKeys[0]);
+    a.title = (n ? n->name.str() : std::string("My repeater")) + " has gone silent";
+    a.body = "Not heard for 2 h 10 min";
+    a.key = model.myKeys[0];
+    model.raiseAlert(a, "tour-silent:" + std::to_string(clock));
+  });
+  add(5000, [] {
+    if (model.myKeys.empty()) return;
+    st::Alert a;
+    a.kind = st::A_BACK;
+    const st::Node *n = model.findKey(model.myKeys[0]);
+    a.title = (n ? n->name.str() : std::string("My repeater")) + " is back on the air";
+    a.body = "Quiet for 2 h 14 min";
+    a.key = model.myKeys[0];
+    model.raiseAlert(a, "tour-back:" + std::to_string(clock));
+  });
+  add(5000, [] {});
+}
+static std::string rptKey, kdKey;
+static void repeaterDemo() {
+  tidy(0);
+  tab(300, 4);
+  add(800, [] {
+    st::RContact *rpt = radio.contactByPrefix("111213");
+    st::RContact *kd = radio.contactByPrefix("222324");
+    rptKey = rpt ? rpt->key : "";
+    kdKey = kd ? kd->key : "";
+    ui::showRadioSection("people");
+    if (!rptKey.empty()) {
+      st::RemoteStatus &rs = radio.remote[rptKey.substr(0, 12)];
+      rs.loggedIn = rs.isAdmin = true;
+      ui::selectPersonForTest(rptKey);
+    }
+  });
+  add(2000, [] {
+    if (rptKey.empty()) return;
+    radio.requestNeighbours(rptKey);
+    ui::focusResultForTest(1);
+  });
+  add(6500, [] {
+    if (rptKey.empty()) return;
+    ui::focusResultForTest(2);
+    radio.sendCli(rptKey, "ver");
+  });
+  add(3000, [] {
+    if (!rptKey.empty()) radio.sendCli(rptKey, "get radio");
+  });
+  add(4000, [] {
+    if (kdKey.empty()) return;
+    ui::selectPersonForTest(kdKey);
+    radio.discoverPath(kdKey);
+    ui::focusResultForTest(3);
+  });
+  add(7000, [] {});
+}
+static void statusDemo() {
+  tidy(0);
+  tab(300, 5);
+  add(6000, [] {});
+  tab(0, 0);
+  add(2500, [] { ui::toggleTheme(); });
+  add(6000, [] { ui::toggleTheme(); });
+  add(3000, [] {});
+}
+
+static const struct {
+  const char *name;
+  void (*fn)();
+} demos[] = {{"Map", mapDemo},       {"Send test, heard by, routes", sendDemo}, {"Chatter", chatterDemo},
+             {"My Nodes and watch alerts", myNodesDemo}, {"Repeater tools", repeaterDemo},
+             {"Status and day/night", statusDemo},      {"Feed", feedDemo}};
+static const int NDEMOS = sizeof demos / sizeof demos[0];
+
+static void stop() {
+  steps.clear();
+  running = false;
+  mouseDown = false;
+  name.clear();
+}
+static void start(int i) {  // 0..NDEMOS-1, or -1 for all of them
+  stop();
+  lastAt = clock;
+  if (i < 0) {
+    for (int k = 0; k < NDEMOS; k++) demos[k].fn();
+    name = "all demos";
+  } else {
+    demos[i].fn();
+    name = demos[i].name;
+  }
+  add(500, [] { running = false; name.clear(); });
+  running = true;
+}
+static void tick(uint32_t ms) {
+  clock += ms;
+  while (!steps.empty() && steps.front().at <= clock) {
+    auto fn = std::move(steps.front().fn);
+    steps.pop_front();
+    fn();
+  }
+  while (!ripples.empty() && clock - ripples.front().t > 600) ripples.erase(ripples.begin());
+}
+}  // namespace tour
+
 #ifdef _WIN32
 // ================================================================ the window (Windows)
 static int scale = 1;
@@ -431,23 +672,36 @@ static void paint(HDC dc) {
   SetStretchBltMode(dc, COLORONCOLOR);  // whole-number sizes: crisp pixels
   SetBrushOrgEx(dc, 0, 0, nullptr);
   StretchDIBits(dc, 0, 0, 800 * scale, 480 * scale, 0, 0, 800, 480, bgra.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+  for (auto &r : tour::ripples) {  // a tap, drawn as a widening ring
+    int age = (int)(tour::clock - r.t), rad = (12 + age / 12) * scale;
+    int w = std::max(1, (4 - age / 160) * scale);
+    HPEN pen = CreatePen(PS_SOLID, w, RGB(255, 255, 255));
+    HGDIOBJ op = SelectObject(dc, pen), ob = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+    Ellipse(dc, r.x * scale - rad, r.y * scale - rad, r.x * scale + rad, r.y * scale + rad);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(pen);
+  }
 }
 static void setTitle(const char *extra) {
-  std::string t = "MESHtop Desktop " + plat.version() + "   (1 / 2 / 3: size,  S: screenshot)";
+  std::string t = "MESHtop Desktop " + plat.version() + "   (1 / 2 / 3: size,  S: screenshot,  F1-F7: demos,  F9: all,  Esc: stop)";
   if (extra && *extra) t += std::string("   ") + extra;
   SetWindowTextA(win, t.c_str());
 }
 static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_LBUTTONDOWN:
+      if (tour::running) return 0;  // the tour is driving
       SetCapture(h);
       mouseDown = true;
       [[fallthrough]];
     case WM_MOUSEMOVE:
+      if (tour::running) return 0;
       mouseX = std::max(0, std::min(799, (int)(short)LOWORD(l) / scale));
       mouseY = std::max(0, std::min(479, (int)(short)HIWORD(l) / scale));
       return 0;
     case WM_LBUTTONUP:
+      if (tour::running) return 0;
       mouseDown = false;
       ReleaseCapture();
       return 0;
@@ -455,6 +709,15 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (w >= '1' && w <= '3') {
         scale = (int)(w - '0');
         fitWindow();
+      } else if (w >= VK_F1 && w < VK_F1 + tour::NDEMOS) {
+        tour::start((int)(w - VK_F1));
+        setTitle(("demo: " + tour::name).c_str());
+      } else if (w == VK_F9) {
+        tour::start(-1);
+        setTitle("demo: all");
+      } else if (w == VK_ESCAPE) {
+        tour::stop();
+        setTitle("");
       } else if (w == 'S') {
         std::string p = saveScreenshot(shotDir);
         setTitle(p.empty() ? "(couldn't save the screenshot)" : ("saved " + p.substr(p.find_last_of("/\\") + 1)).c_str());
@@ -510,6 +773,7 @@ static int desktopMain(int argc, char **argv) {
       uint32_t step = carry - carry % 5;
       carry -= step;
       run(step);  // the UI, demo traffic and pretend radio, in real time
+      tour::tick(step);
     }
     dt::poll();
     HDC dc = GetDC(win);
@@ -522,6 +786,31 @@ static int desktopMain(int argc, char **argv) {
 // ================================================================ headless check (Linux)
 static int desktopMain(int argc, char **argv) {
   desktopStart(argc, argv);
+  int demo = 0;
+  for (int i = 1; i < argc; i++)
+    if (!strncmp(argv[i], "tour=", 5)) demo = atoi(argv[i] + 5);
+  if (demo) {  // play one demo, a screenshot every 2 seconds (tour=1..7, 9 = all)
+    run(3000);
+    tour::start(demo == 9 ? -1 : demo - 1);
+    int shot = 0;
+    while (tour::running) {
+      for (int k = 0; k < 20; k++) {
+        run(100);
+        tour::tick(100);
+        dt::poll();
+      }
+      char n[64];
+      snprintf(n, sizeof n, "tour%d-%02d", demo, shot++);
+      std::vector<uint32_t> px;
+      lv_refr_now(nullptr);
+      std::string p = saveScreenshot(".");
+      std::string to = std::string(n) + ".bmp";
+      rename(p.c_str(), to.c_str());
+    }
+    printf("[desktop] tour %d: %d screenshots\n", demo, shot);
+    fflush(stdout);
+    std::_Exit(0);
+  }
   for (int i = 0; i < 40; i++) {
     run(250);
     dt::poll();

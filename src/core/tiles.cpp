@@ -13,25 +13,186 @@ extern "C" {
 #include "src/libs/lodepng/lodepng.h"
 #include "src/libs/tjpgd/tjpgd.h"
 }
+#if defined(ESP_PLATFORM)
+#include <miniz.h>  // the ESP32-S3's built-in (ROM) inflate: writes into our buffer, allocates nothing
+#endif
 
 namespace st {
 
 // ---------------------------------------------------------------- decoding
-static bool decodePng(const uint8_t *data, size_t len, uint8_t *rgb) {
+// The fallback: LVGL's lodepng, for the rare PNG kinds the fast decoder below leaves out (16-bit, interlaced).
+// It needs up to ~800 KB of PSRAM in big pieces per tile, so a busy panel can fail it for lack of memory.
+static Decode decodePngLodepng(const uint8_t *data, size_t len, uint8_t *rgb) {
   unsigned char *out = nullptr;
   unsigned w = 0, h = 0;
-  bool ok = false;
+  Decode res = Decode::Bad;
   // LVGL's lodepng hands back an lv_draw_buf_t. Its header says ARGB8888 with a 1024-byte stride, but
   // decode24 fills it with packed RGB888 rows of 768 bytes: ignore the header and copy it straight.
-  if (lodepng_decode24(&out, &w, &h, data, len) == 0 && out && w == 256 && h == 256) {
+  unsigned err = lodepng_decode24(&out, &w, &h, data, len);
+  if (err == 0 && out && w == 256 && h == 256) {
     lv_draw_buf_t *b = (lv_draw_buf_t *)out;
     if (b->data && b->data_size >= 256 * 256 * 3) {
       memcpy(rgb, b->data, 256 * 256 * 3);
-      ok = true;
+      res = Decode::Ok;
     }
+  } else if (err == 83) {
+    res = Decode::NoMem;  // lodepng's "memory allocation failed"
+  } else if (err == 0) {
+    res = Decode::Unsupported;  // a picture, but not 256 x 256
   }
   if (out) lv_draw_buf_destroy((lv_draw_buf_t *)out);
-  return ok;
+  return res;
+}
+
+static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
+// The PNG decoder for map tiles: 256 x 256, 8-bit RGB / RGBA / grey / grey+alpha, or 1..8-bit palette / grey,
+// not interlaced (every OSM, CARTO and make-map-pack tile). Its work areas are taken once and kept, so decoding
+// a tile needs no new memory: a panel whose PSRAM is broken into small pieces still decodes, and a failure
+// really means the file is damaged.
+// The caller's buffer (TILE_WORK_BYTES) holds the inflated rows first and the RGB picture after: one
+// buffer, not two (v3.1.26: the second one cost 263 KB of PSRAM for good).
+static const size_t RAW_MAX = TILE_WORK_BYTES;
+#if defined(ESP_PLATFORM)
+static tinfl_decompressor *infl = nullptr;
+#endif
+
+static Decode decodePng(const uint8_t *data, size_t len, uint8_t *rgb) {
+  static const uint8_t SIG[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  if (len < 8 + 25 || memcmp(data, SIG, 8)) return Decode::Bad;
+  if (be32(data + 8) != 13 || memcmp(data + 12, "IHDR", 4)) return Decode::Bad;
+  const uint8_t *ih = data + 16;
+  uint32_t w = be32(ih), h = be32(ih + 4);
+  int depth = ih[8], type = ih[9], interlace = ih[12];
+  int ch = type == 0 ? 1 : type == 2 ? 3 : type == 3 ? 1 : type == 4 ? 2 : type == 6 ? 4 : 0;
+  bool fits = ch && w == 256 && h == 256 && interlace == 0 &&
+              (depth == 8 || ((type == 0 || type == 3) && (depth == 1 || depth == 2 || depth == 4)));
+  if (!fits) return decodePngLodepng(data, len, rgb);
+
+  uint8_t *rawBuf = rgb;
+#if defined(ESP_PLATFORM)
+  if (!infl) infl = (tinfl_decompressor *)extMalloc(sizeof(tinfl_decompressor));
+  if (!infl) return Decode::NoMem;
+#endif
+
+  const size_t rowBytes = (256 * ch * depth + 7) / 8, stride = rowBytes + 1, want = stride * 256;
+  uint8_t pal[256 * 3] = {0};
+  bool done = false, sawEnd = false;
+  size_t produced = 0;
+#if defined(ESP_PLATFORM)
+  tinfl_init(infl);
+#else
+  std::vector<uint8_t> idat;  // the desktop builds use lodepng's inflate (no ROM there)
+#endif
+  for (size_t pos = 8; pos + 12 <= len;) {
+    uint32_t n = be32(data + pos);
+    const uint8_t *type4 = data + pos + 4, *d = data + pos + 8;
+    if (n > len || pos + 12 + n > len) return Decode::Bad;  // cut short: a half-written file
+    if (!memcmp(type4, "PLTE", 4)) {
+      memcpy(pal, d, std::min<size_t>(n, sizeof pal));
+    } else if (!memcmp(type4, "IDAT", 4)) {
+#if defined(ESP_PLATFORM)
+      size_t left = n;
+      while (left && !done) {
+        size_t inSz = left, outSz = RAW_MAX - produced;
+        tinfl_status st = tinfl_decompress(infl, d, &inSz, rawBuf, rawBuf + produced, &outSz,
+                                           TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_HAS_MORE_INPUT |
+                                               TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        produced += outSz;
+        d += inSz;
+        left -= inSz;
+        if (st == TINFL_STATUS_DONE) done = true;
+        else if (st != TINFL_STATUS_NEEDS_MORE_INPUT) return Decode::Bad;  // corrupt, or more than a tile holds
+        else if (!inSz && !outSz && left) return Decode::Bad;  // stuck: never spin
+      }
+#else
+      idat.insert(idat.end(), d, d + n);
+#endif
+    } else if (!memcmp(type4, "IEND", 4)) {
+      sawEnd = true;
+      break;
+    }
+    pos += 12 + n;
+  }
+  if (!sawEnd) return Decode::Bad;  // no end marker: cut short
+#if !defined(ESP_PLATFORM)
+  if (idat.size() > 2) {
+    unsigned char *o = nullptr;
+    size_t on = 0;
+    unsigned err = lodepng_inflate(&o, &on, idat.data() + 2, idat.size() - 2, &lodepng_default_decompress_settings);
+    if (!err && o && on <= RAW_MAX) {
+      memcpy(rawBuf, o, on);
+      produced = on;
+      done = true;
+    }
+    if (o) lv_free(o);
+  }
+#endif
+  if (!done || produced != want) return Decode::Bad;
+
+  // undo the per-row filters, in place (each row's "above" is the row before, already undone)
+  const int bpp = std::max(1, ch * depth / 8);
+  for (int y = 0; y < 256; y++) {
+    uint8_t *row = rawBuf + y * stride, f = row[0], *r = row + 1;
+    const uint8_t *up = y ? rawBuf + (y - 1) * stride + 1 : nullptr;
+    switch (f) {
+      case 0:
+        break;
+      case 1:
+        for (size_t i = bpp; i < rowBytes; i++) r[i] += r[i - bpp];
+        break;
+      case 2:
+        if (up)
+          for (size_t i = 0; i < rowBytes; i++) r[i] += up[i];
+        break;
+      case 3:
+        for (size_t i = 0; i < rowBytes; i++) r[i] += ((i >= (size_t)bpp ? r[i - bpp] : 0) + (up ? up[i] : 0)) >> 1;
+        break;
+      case 4:
+        for (size_t i = 0; i < rowBytes; i++) {
+          int a = i >= (size_t)bpp ? r[i - bpp] : 0, b = up ? up[i] : 0, c = (up && i >= (size_t)bpp) ? up[i - bpp] : 0;
+          int p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
+          r[i] += (pa <= pb && pa <= pc) ? a : pb <= pc ? b : c;
+        }
+        break;
+      default:
+        return Decode::Bad;
+    }
+  }
+
+  // rows -> RGB888, in the same buffer (alpha dropped, the same as the lodepng path).
+  // 3 and 4 bytes a pixel shrink: go forwards, the write never catches up with the read.
+  // 1 or 2 bytes a pixel (or less) grow: go backwards, the write never reaches what is still to be read.
+  if (type == 2 || type == 6) {
+    for (int y = 0; y < 256; y++) {
+      const uint8_t *r = rawBuf + y * stride + 1;
+      uint8_t *o = rgb + y * 256 * 3;
+      for (int x = 0; x < 256; x++, o += 3, r += ch) {
+        uint8_t c0 = r[0], c1 = r[1], c2 = r[2];
+        o[0] = c0, o[1] = c1, o[2] = c2;
+      }
+    }
+  } else {
+    for (int y = 255; y >= 0; y--) {
+      const uint8_t *r = rawBuf + y * stride + 1;
+      for (int x = 255; x >= 0; x--) {
+        uint8_t *o = rgb + (y * 256 + x) * 3;
+        if (type == 4) {
+          uint8_t g = r[x * 2];
+          o[0] = o[1] = o[2] = g;
+        } else {  // 0 grey or 3 palette, 1..8 bits a pixel
+          int v = depth == 8 ? r[x] : (r[x * depth / 8] >> (8 - depth - (x * depth) % 8)) & ((1 << depth) - 1);
+          if (type == 3) {
+            o[0] = pal[v * 3], o[1] = pal[v * 3 + 1], o[2] = pal[v * 3 + 2];
+          } else {
+            uint8_t g = depth == 8 ? v : (uint8_t)(v * 255 / ((1 << depth) - 1));
+            o[0] = o[1] = o[2] = g;
+          }
+        }
+      }
+    }
+  }
+  return Decode::Ok;
 }
 
 struct JpgCtx {
@@ -62,24 +223,31 @@ static int jpgOut(JDEC *jd, void *bitmap, JRECT *r) {
   }
   return 1;
 }
-static bool decodeJpeg(const uint8_t *data, size_t len, uint8_t *rgb) {
+static Decode decodeJpeg(const uint8_t *data, size_t len, uint8_t *rgb) {
   static void *pool = nullptr;  // TJpgDec's work area, kept for the next tile
   const size_t POOL = 5120;
   if (!pool) pool = extMalloc(POOL);
-  if (!pool) return false;
+  if (!pool) return Decode::NoMem;
   JDEC jd;
   JpgCtx c = {data, len, 0, rgb};
-  if (jd_prepare(&jd, jpgIn, pool, POOL, &c) != JDR_OK || jd.width != 256 || jd.height != 256) return false;
-  return jd_decomp(&jd, jpgOut, 0) == JDR_OK;
+  JRESULT r = jd_prepare(&jd, jpgIn, pool, POOL, &c);
+  if (r == JDR_OK && (jd.width != 256 || jd.height != 256)) return Decode::Unsupported;
+  if (r == JDR_OK) r = jd_decomp(&jd, jpgOut, 0);
+  if (r == JDR_OK) return Decode::Ok;
+  // ran out of file, or garbled: damaged. Anything else (progressive JPEG, say) is a kind it can't read.
+  return r == JDR_INP || r == JDR_FMT1 ? Decode::Bad : Decode::Unsupported;
 }
 
-bool decodeTileRGB(const uint8_t *data, size_t len, uint8_t *rgb) {
-  if (!data || len < 8 || !rgb) return false;
-  static std::mutex mtx;  // the decoders keep shared work areas; the card worker and the network task both decode
-  std::lock_guard<std::mutex> g(mtx);
-  if (data[0] == 0x89 && data[1] == 'P') return decodePng(data, len, rgb);
-  if (data[0] == 0xFF && data[1] == 0xD8) return decodeJpeg(data, len, rgb);  // also JPEGs saved as .png
-  return false;
+bool decodeTileRGB(const uint8_t *data, size_t len, uint8_t *rgb, Decode *why) {
+  Decode d = Decode::Bad;
+  if (data && len >= 8 && rgb) {
+    static std::mutex mtx;  // the decoders keep shared work areas; the card worker and the network task both decode
+    std::lock_guard<std::mutex> g(mtx);
+    if (data[0] == 0x89 && data[1] == 'P') d = decodePng(data, len, rgb);
+    else if (data[0] == 0xFF && data[1] == 0xD8) d = decodeJpeg(data, len, rgb);  // also JPEGs saved as .png
+  }
+  if (why) *why = d;
+  return d == Decode::Ok;
 }
 
 int tileBrightness(const uint8_t *rgb) {

@@ -308,7 +308,7 @@ class SimPlatform : public st::Platform {
   std::string settingsUrl() override { return "http://scopething.local"; }
   std::string netInfo() override { return "Wi-Fi HomeNet  -58 dBm  192.168.1.40"; }
   std::string cardInfo() override { return "29.1 GB free  |  map pack chicago (zoom 6-14)  |  48 tiles saved since start"; }
-  std::string version() override { return "v3.1.4"; }
+  std::string version() override { return "v3.1.5"; }
   st::Companion *radio() override { return &::radio; }
   bool radioEnabled() override { return radioOn; }
   void radioEnable(bool on) override { radioOn = on; }
@@ -343,6 +343,17 @@ static void tap(int x, int y) {
   tapX = x;
   tapY = y;
   tapLeft = 6;
+  run(200);
+}
+// scroll whatever scrolls under (x, y) down by dy pixels
+static void scrollAt(int x, int y, int dy) {
+  lv_point_t pt = {(int32_t)x, (int32_t)y};
+  for (lv_obj_t *o = lv_indev_search_obj(lv_screen_active(), &pt); o; o = lv_obj_get_parent(o))
+    if (dy > 0 ? lv_obj_get_scroll_bottom(o) > 0 : lv_obj_get_scroll_top(o) > 0) {
+      int by = dy > 0 ? -std::min<int>(dy, lv_obj_get_scroll_bottom(o)) : std::min<int>(-dy, lv_obj_get_scroll_top(o));
+      lv_obj_scroll_by(o, 0, by, LV_ANIM_OFF);
+      break;
+    }
   run(200);
 }
 static void shot(const char *name) {
@@ -532,10 +543,16 @@ int main(int argc, char **argv) {
   ui::openAlerts();
   run(400);
   shot("09-alerts");
+  ui::showSetup(true, "MESHtop-Setup");  // first start: hotspot QR + "Use without Wi-Fi"
+  run(400);
+  shot("10-setup-first-start");
+  ui::showWifiSetup();  // STATUS > Wi-Fi: picker only
+  run(400);
+  shot("10b-setup-from-status");
   ui::showSetup(false, nullptr);
   ui::showScreenByName("mesh");
   run(500);
-  radio.sendText("c:0", "ScopeThing panel checking in, 73!");
+  radio.sendText("c:0", "MESHtop panel checking in, 73!");
   queueDm(0x22, "Nice, the panel works! Hearing you 2 hops out");
   radio.syncNow();
   run(10500);  // let the alert banner time out
@@ -547,6 +564,14 @@ int main(int argc, char **argv) {
   tap(96 + 150, TOP + 50 + 58 + 30);
   run(1500);
   shot("16-mesh-people");
+  ui::peopleSearch("Ridge");
+  run(400);
+  shot("16b-mesh-people-search");
+  ui::peopleSearch("zzzz");
+  run(400);
+  shot("16c-mesh-people-search-none");
+  ui::peopleSearch("");
+  run(300);
   ui::showRadioSection("channels");
   run(500);
   shot("17-mesh-channels");
@@ -556,6 +581,9 @@ int main(int argc, char **argv) {
   ui::showRadioSection("radio");
   run(500);
   shot("19-mesh-myradio");
+  scrollAt(440, 300, 760);
+  shot("19b-mesh-myradio-settings");
+  scrollAt(440, 300, -5000);
   radio.addHashtagChannel("#emcomm");
   run(600);
   shot("20-mesh-toast");
@@ -585,7 +613,7 @@ int main(int argc, char **argv) {
   shot("14-day-feed");
   model.cfg.theme = "dark";
   ui::themeChanged();
-  ui::showSetup(true, "ScopeThing-Setup");
+  ui::showSetup(true, "MESHtop-Setup");
   ui::wifiStatus("Couldn't connect to HomeNet: wrong password, or the router refused the panel. Pick it below and retype the password.", false, false);
   run(300);
   shot("10-wifi-setup");
@@ -607,7 +635,7 @@ int main(int argc, char **argv) {
   check(chSent, "channel message acknowledged by radio");
   {  // "heard by": repeats of our own channel message, decrypted from the raw-receive log
     st::RMsg *mine = nullptr;
-    for (auto &m : pub->msgs) if (m.mine && m.text == "ScopeThing panel checking in, 73!") mine = &m;
+    for (auto &m : pub->msgs) if (m.mine && m.text == "MESHtop panel checking in, 73!") mine = &m;
     const st::RChannel *pc = radio.channelByIdx(0);
     bool ok = mine && pc;
     if (ok) {
@@ -849,6 +877,16 @@ int main(int argc, char **argv) {
     ui::showScreenByName("chan");
     run(800);
     shot("28-chatter-muted");
+    {  // CHATTER: a channel that isn't on the radio offers "Join on radio"
+      const char *want = nullptr;
+      for (auto &c : model.channels) {
+        bool on = false;
+        for (auto &rc : radio.channels) on |= st::lower(rc.name) == st::lower(c.name);
+        if (!on && c.name.size() > 1 && c.name[0] == '#') want = c.name.c_str();
+      }
+      check(want && ui::chatterJoinStateForTest(want) == 0, "CHATTER offers to join a #channel that isn't on the radio");
+      check(ui::chatterJoinStateForTest("Public") == 1, "...and shows Public as already on the radio");
+    }
     ui::showScreenByName("mesh");
     ui::showRadioSection("chats");
     ui::radioOpenConvFor("c:1");

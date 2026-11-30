@@ -23,26 +23,36 @@ The default is **Chicago, 90 miles each way, zoom 6 to 14**: 34,498 tiles, about
 - An internet connection. The map data download for the default area is a few hundred MB.
 - A microSD card formatted **FAT32 or exFAT** (most cards over 32 GB come as exFAT; both work)
 
-## Make the Chicago pack
+## Make a pack for your area
 
 Unzip the folder somewhere with a few GB free (not inside the zip, and not on the memory card), then:
 
-**Windows**: double-click `make-chicago-pack-windows.bat`.
-**Mac**: double-click `make-chicago-pack-mac.command` (the first time, right-click it and choose Open).
-**Linux**: `sudo apt install libopengl0 xvfb`, then `./make-map-pack.sh`.
+**Windows**: double-click `make-my-map-pack-windows.bat`.
+**Mac**: double-click `make-my-map-pack-mac.command` (the first time, right-click it and choose Open).
+**Linux**: `sudo apt install libopengl0 xvfb`, then `./make-my-map-pack-linux.sh`.
 
-The first run installs what it needs (about 100 MB, once). Then it shows the plan, downloads the map data
-and draws the tiles, with a progress line and a time estimate. Drawing takes roughly 10 to 40 minutes,
-depending on the computer. If you stop it, run it again: it carries on where it stopped.
+It asks two questions:
 
-When it's done, the pack is in the `card` folder next to the script:
+1. **Where?** Type a city, a zip code or "lat, lon", for example `Eugene, OR`, `97401 USA` or `44.05, -123.09`.
+   It looks the place up (one lookup on OpenStreetMap's Nominatim) and asks if it found the right one.
+2. **How many miles around it?** Match the panel's Radius setting, or a bit more. Press Enter for 40.
+
+Then it shows the size and roughly how long it will take, and asks before starting. The first run installs
+what it needs (about 100 MB, once). Then it downloads the map data and draws the tiles, with a progress line.
+A 40-mile pack takes a few minutes; 90 miles takes roughly 10 to 40, depending on the computer. If you stop
+it, run it again: it carries on where it stopped.
+
+When it's done, the pack is in the `card` folder next to the script, named after the place:
 
 ```
 card/
   maps/
-    chicago/
-      chicago.pmtiles
+    eugene/
+      eugene.pmtiles
 ```
+
+**Just want Chicago?** `make-chicago-pack-windows.bat` and `make-chicago-pack-mac.command` make the Chicago
+pack (90 miles each way) without asking.
 
 ## Put it on the card
 
@@ -50,7 +60,7 @@ card/
    `maps` folder, merge them.
 2. Put the card in the panel. On V1.3 boards and later, set the switches on the back so the card is connected
    (S1 = 1: "1 1" or "1 0"; "0 1" turns the card off). See the [beginner's guide](../../GUIDE.md#set-the-switches).
-3. Restart the panel. **STATUS > Map card** shows the free space and `map pack chicago (zoom 6-14)`.
+3. Restart the panel. **STATUS > Map card** shows the free space and the pack, e.g. `map pack eugene (zoom 6-14)`.
 
 The panel looks for map tiles in this order: map packs, `maps/osm` folders, WadaMesh's `tiles` folder,
 then the panel's older cache, and only then the internet. Maps it does download are saved in `maps/osm`
@@ -65,6 +75,7 @@ Run it from a terminal in this folder (after the first run has installed everyth
 
 ```
 node make-map-pack.mjs --help
+node make-map-pack.mjs --ask              (the questions, as the make-my-map-pack scripts do)
 node make-map-pack.mjs --name milwaukee --center 43.0389,-87.9065 --radius 40
 node make-map-pack.mjs --name chicago-dark --style dark
 node make-map-pack.mjs --zoom 6-15 --format both --out E:\
@@ -73,6 +84,7 @@ node make-map-pack.mjs --dry-run          (shows the tile count and download siz
 
 | Option | What it does |
 |---|---|
+| `--ask` | Ask where (place, zip or "lat, lon") and how many miles, show the size, then make it. |
 | `--name` | Pack name (letters, digits, `-`, `_`). Default `chicago`. |
 | `--center lat,lon`, `--radius miles` | The area: a box this many miles out from the middle each way. `--radius-km` for kilometres. |
 | `--bbox W,S,E,N` | An exact box instead, in degrees. |
