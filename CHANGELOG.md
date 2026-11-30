@@ -6,7 +6,7 @@ Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A 
 - **MESHtop on Linux and Raspberry Pi** (new build target, in `linux/`; see `linux/README.md`), contributed by
   Symo: the panel's own code in a desktop window, or full screen at boot on a Raspberry Pi with an HDMI or DSI
   touch screen. Your companion radio connects by USB (companion USB firmware). Nothing changes for the panel.
-  It was written against 3.1.4 and needs updating to build with this source (see the pull request).
+  Updated to build with 3.1.27.
 
 ## 3.1.27 (test build)
 - **Fixed map tiles going black one at a time and coming back** (new in 3.1.26). When PSRAM was under 800 KB

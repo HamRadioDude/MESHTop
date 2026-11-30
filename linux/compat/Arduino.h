@@ -13,6 +13,10 @@
 uint32_t millis();
 void delay(uint32_t ms);
 
+// FreeRTOS task priority: main.cpp raises the screen loop above the panel's network task. On Linux the threads
+// are the OS's to schedule, so this does nothing.
+inline void vTaskPrioritySet(void *, unsigned) {}
+
 // ---- Serial: the log goes to stdout (journald on a Pi)
 struct SerialPort {
   void begin(unsigned long) {}

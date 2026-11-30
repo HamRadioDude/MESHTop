@@ -73,6 +73,9 @@ std::string connMsg() {
   return msg;
 }
 bool timeValid() { return clockOk; }
+// The panel sets its clock from the radio when it has no internet time. Here the OS owns the clock (NTP, or
+// fake-hwclock on a Pi) and the service may not change it, so the radio's time is not used.
+bool setTimeFromRadio(uint32_t) { return false; }
 bool wifiBusy() { return false; }  // the OS joins networks; Bluetooth never needs to wait for us
 
 // ---- the machine's address (first non-loopback IPv4), for STATUS and the settings link
@@ -1021,11 +1024,17 @@ static void cardAppend(const std::string &path, const std::string &line) {
 }
 
 // ================================================================ tiles (from device/net.cpp)
+// Tile picture buffers. The panel keeps up to 2 spares so a day of map use doesn't break PSRAM into small
+// pieces; a Linux heap doesn't have that problem, so a buffer handed back is simply freed.
+uint16_t *tilePixTake() { return (uint16_t *)malloc(256 * 256 * 2); }
+void tilePixGive(uint16_t *pix, bool) { free(pix); }
+void tilePixDropSpares() {}
+
 static uint16_t *decodeTile(const std::vector<uint8_t> &data, bool invert) {
-  std::vector<uint8_t> rgb(256 * 256 * 3);
+  std::vector<uint8_t> rgb(st::TILE_WORK_BYTES);  // the decoder inflates the PNG rows into it first: more than the picture
   if (data.empty() || !st::decodeTileRGB(data.data(), data.size(), rgb.data())) return nullptr;
   if (invert && st::tileBrightness(rgb.data()) < 100) invert = false;  // drawn dark already (a CARTO-dark pack, say)
-  uint16_t *pix = (uint16_t *)malloc(256 * 256 * 2);  // main.cpp frees it with heap_caps_free (free)
+  uint16_t *pix = tilePixTake();  // main.cpp hands it back with tilePixGive
   if (!pix) return nullptr;
   for (int i = 0; i < 256 * 256; i++) {
     int R = rgb[i * 3], G = rgb[i * 3 + 1], B = rgb[i * 3 + 2];
