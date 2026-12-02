@@ -1,6 +1,7 @@
 // MESHtop on Linux: the settings page's small HTTP server (see WebServer.h).
-// It serves the same unprotected page the panel does, on every network this computer is on: fine on a
-// home network, but worth knowing on a laptop that joins public Wi-Fi.
+// It serves the same page the panel does, on every network this computer is on: the settings have no
+// password (only the saved Messages need the PIN shown on screen). Fine on a home network, but worth
+// knowing on a laptop that joins public Wi-Fi.
 #include "WebServer.h"
 
 #include <arpa/inet.h>
@@ -117,9 +118,18 @@ void WebServer::serve(int fd) {
   if (sp1 == std::string::npos || sp2 == std::string::npos) return;
   std::string method = head.substr(0, sp1), target = head.substr(sp1 + 1, sp2 - sp1 - 1);
   size_t contentLength = 0;
+  headers_.clear();
   for (size_t at = head.find("\r\n"); at != std::string::npos; at = head.find("\r\n", at + 2)) {
     std::string line = head.substr(at + 2, head.find("\r\n", at + 2) - at - 2);
     if (strncasecmp(line.c_str(), "Content-Length:", 15) == 0) contentLength = strtoul(line.c_str() + 15, nullptr, 10);
+    size_t colon = line.find(':');
+    if (colon == std::string::npos) continue;
+    std::string name = line.substr(0, colon);
+    for (auto &w : wanted_)
+      if (strcasecmp(w.c_str(), name.c_str()) == 0) {
+        size_t v = line.find_first_not_of(" \t", colon + 1);
+        headers_[w] = v == std::string::npos ? "" : line.substr(v);
+      }
   }
   if (contentLength > 65536) return;
   while (body.size() < contentLength) {
@@ -150,6 +160,12 @@ void WebServer::serve(int fd) {
   if (!handled && notFound_) notFound_();
   if (!sent_) send(500, "text/plain", "No reply");
   clientFd_ = -1;
+}
+
+String WebServer::header(const char *name) const {
+  for (auto &h : headers_)
+    if (strcasecmp(h.first.c_str(), name) == 0) return String(h.second);
+  return String();
 }
 
 void WebServer::send(int code, const char *type, const String &body) {

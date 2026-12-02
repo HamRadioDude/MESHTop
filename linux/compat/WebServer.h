@@ -24,7 +24,11 @@ class WebServer {
     auto it = args_.find(n);
     return it == args_.end() ? String() : String(it->second);
   }
+  // Request headers: only the ones asked for are kept, as on the panel (web.cpp wants the Messages cookie).
+  void collectHeaders(const char *names[], size_t n) { wanted_.assign(names, names + n); }
+  String header(const char *name) const;
   void sendHeader(const char *name, const char *value) { extra_ += std::string(name) + ": " + value + "\r\n"; }
+  void sendHeader(const char *name, const String &value) { sendHeader(name, value.c_str()); }
   void send(int code, const char *type = "text/plain", const String &body = String());
   void send(int code, const char *type, const char *body) { send(code, type, String(body)); }
 
@@ -42,6 +46,8 @@ class WebServer {
   uint32_t retryAt_ = 0;    // when to try the port again
   uint32_t deadline_ = 0;   // the current request must be read and answered by this millis()
   std::map<std::string, std::string> args_;
+  std::vector<std::string> wanted_;                // collectHeaders()
+  std::map<std::string, std::string> headers_;     // this request's, by the name as asked for
   std::string extra_;
   bool listenNow(bool quiet);
   bool late() const { return (int32_t)(millis() - deadline_) > 0; }

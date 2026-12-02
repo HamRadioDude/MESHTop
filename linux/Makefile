@@ -8,7 +8,8 @@ LIBS := $(ROOT)/.pio/libdeps/crowpanel7
 LVGL := $(LIBS)/lvgl
 AJSON := $(LIBS)/ArduinoJson/src
 BUILD := build
-VERSION := $(shell sed -n 's/.*-DSCOPETHING_VERSION=\\"\([^\\]*\)\\".*/\1/p' $(ROOT)/platformio.ini)
+# The first SCOPETHING_VERSION is the CrowPanel 7"'s; the ESP32-P4 builds further down have their own.
+VERSION := $(shell sed -n 's/.*-DSCOPETHING_VERSION=\\"\([^\\]*\)\\".*/\1/p' $(ROOT)/platformio.ini | head -n 1)
 
 CFLAGS := -O2 -g -DLV_CONF_INCLUDE_SIMPLE -I$(ROOT)/include -I$(LVGL)
 # _FILE_OFFSET_BITS=64: map packs can be bigger than 2 GB, which 32-bit Pi OS can't seek past without
@@ -24,10 +25,12 @@ LV_OBJ := $(patsubst $(LVGL)/%.c,$(BUILD)/lvgl/%.o,$(LV_SRC))
 
 SHARED := $(ROOT)/src/main.cpp $(ROOT)/src/device/store.cpp $(ROOT)/src/device/web.cpp \
           $(ROOT)/src/core/model.cpp $(ROOT)/src/core/companion.cpp $(ROOT)/src/core/tiles.cpp \
-          $(ROOT)/src/ui/ui.cpp $(ROOT)/src/ui/ui_map.cpp $(ROOT)/src/ui/ui_radio.cpp \
+          $(ROOT)/src/ui/ui.cpp $(ROOT)/src/ui/ui_map.cpp $(ROOT)/src/ui/ui_radio.cpp $(ROOT)/src/ui/emoji_font.cpp \
           $(ROOT)/src/app/demo.cpp $(ROOT)/src/app/radio_bridge.cpp $(ROOT)/sim/extmem_host.cpp
+# C files from src/ (the colour emoji pictures, 3.1.32)
+SHARED_C := $(ROOT)/src/ui/emoji_data.c
 OWN := main_linux.cpp board_linux.cpp net_linux.cpp ble_linux.cpp compat/preferences.cpp compat/webserver.cpp
-APP_OBJ := $(patsubst %.cpp,$(BUILD)/shared/%.o,$(notdir $(SHARED))) $(patsubst %.cpp,$(BUILD)/own/%.o,$(OWN))
+APP_OBJ := $(patsubst %.cpp,$(BUILD)/shared/%.o,$(notdir $(SHARED))) $(patsubst %.c,$(BUILD)/shared/%.o,$(notdir $(SHARED_C))) $(patsubst %.cpp,$(BUILD)/own/%.o,$(OWN))
 HDRS := $(wildcard $(ROOT)/src/*/*.h) $(wildcard *.h) $(wildcard compat/*.h)
 
 all: $(BUILD)/meshtop
@@ -50,6 +53,11 @@ vpath %.cpp $(ROOT)/src $(ROOT)/src/device $(ROOT)/src/core $(ROOT)/src/ui $(ROO
 $(BUILD)/shared/%.o: %.cpp $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+vpath %.c $(ROOT)/src/ui
+$(BUILD)/shared/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 # Linux's own files get full warnings; the shared files build with the panel's flags, as upstream has them.
 $(BUILD)/own/%.o: %.cpp $(HDRS)
