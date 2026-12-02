@@ -138,10 +138,15 @@ struct Settings {
   int radioPin = 123456;
   std::string radioName;         // optional BLE name filter
   bool chatsToSd = true;         // keep your radio's chats on the SD card (survive restarts; the web page shows them)
+  bool nameEmoji = true;         // show the emoji in node, contact and channel names (off: names are shown without them)
   bool phoneMode = false;        // leave messages in the radio's inbox for the phone app
   bool alertSound = true;
   bool demo = false;
   std::string mutedChannels;  // comma list of channel names that never alert (CoreScope chatter and your radio alike)
+  // Chats that are not written to the SD card (v3.1.30): comma list of "c:<channel name>" and "d:<first 12
+  // of the contact's key>". Everything else is saved while chatsToSd is on.
+  std::string unsavedChats;
+  int webPin = 0;  // PIN for the settings page's Messages view; 0 = not made yet (made at first start)
 };
 
 double milesBetween(const LatLon &a, const LatLon &b);
@@ -230,6 +235,10 @@ class Model {
   // CoreScope chatter and your radio's channels, matched by name ("Public", "#test")
   bool isMuted(const std::string &channel) const;
   void setMuted(const std::string &channel, bool muted);
+  // one of your radio's chats that is kept off the SD card: a channel by name, or a contact by key
+  static std::string chatKey(bool isChannel, const std::string &nameOrKey);
+  bool isUnsaved(const std::string &chatKey) const;
+  void setUnsaved(const std::string &chatKey, bool unsaved);
   void testAlert();
 
   // filters

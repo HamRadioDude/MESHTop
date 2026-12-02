@@ -28,6 +28,12 @@ that draws on outside work.
 | [ESP-IDF](https://github.com/espressif/esp-idf) v5.5 (rebuilt with the settings below; its FatFs with exFAT switched on) | Apache-2.0 (FatFs: ChaN's BSD-style licence) |
 | Montserrat font (as shipped with LVGL) | SIL Open Font License 1.1 |
 
+## Artwork compiled into the firmware
+
+| Artwork | Licence | How MESHtop uses it |
+|---|---|---|
+| [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) (Google), font version 2.047 | SIL Open Font License 1.1, in `licenses/NotoColorEmoji-OFL.txt` | The colour emoji. `tools/make_emoji.py` scales each picture to 15 and 18 pixels and stores it in up to 16 colours in `src/ui/emoji_data.c`. That file is a modified version of the font's pictures, so it stays under the OFL and is **not** covered by MESHtop's MIT licence. The drawing code (`src/ui/emoji_font.cpp`) and the tool are our own. "Noto" is a trademark of Google. |
+
 ## Data and services
 
 - Map tiles © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), served by
@@ -59,5 +65,5 @@ that draws on outside work.
 ## Not affiliated
 
 MESHtop is an independent community project. It is not made, endorsed or supported by the MeshCore project,
-CoreScope, Chicagoland Mesh, Elecrow, Seeed Studio or Espressif. Their names are used only to say what MESHtop
+CoreScope, Chicagoland Mesh, Elecrow, Seeed Studio, Espressif or Google. Their names are used only to say what MESHtop
 works with. Thank you to all of them for building things in the open.

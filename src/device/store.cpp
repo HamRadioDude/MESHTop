@@ -59,10 +59,13 @@ void load(DeviceCfg &c, Lists &l) {
   s.radioPin = p.getInt("rpin", s.radioPin);
   s.radioName = getS(p, "rname", s.radioName);
   s.chatsToSd = p.getBool("chatsd", s.chatsToSd);
+  s.nameEmoji = p.getBool("nemoji", s.nameEmoji);
   s.phoneMode = p.getBool("phone", s.phoneMode);
   s.alertSound = p.getBool("sound", s.alertSound);
   s.demo = p.getBool("demo", s.demo);
   s.mutedChannels = getS(p, "muted", s.mutedChannels);
+  s.unsavedChats = getS(p, "nosave", s.unsavedChats);
+  s.webPin = p.getInt("wpin", s.webPin);
   c.tz = getS(p, "tz", c.tz);
   c.cartoKey = getS(p, "carto", c.cartoKey);
   c.brightness = p.getInt("bright", c.brightness);
@@ -99,10 +102,13 @@ void saveCfg(const DeviceCfg &c) {
   p.putInt("rpin", s.radioPin);
   p.putString("rname", s.radioName.c_str());
   p.putBool("chatsd", s.chatsToSd);
+  p.putBool("nemoji", s.nameEmoji);
   p.putBool("phone", s.phoneMode);
   p.putBool("sound", s.alertSound);
   p.putBool("demo", s.demo);
   p.putString("muted", s.mutedChannels.c_str());
+  p.putString("nosave", s.unsavedChats.c_str());
+  p.putInt("wpin", s.webPin);
   p.putString("tz", c.tz.c_str());
   p.putString("carto", c.cartoKey.c_str());
   p.putInt("bright", c.brightness);

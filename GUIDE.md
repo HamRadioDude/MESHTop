@@ -96,7 +96,7 @@ The panel's own 8 corner screws aren't used. Keep them in case you ever go back 
    address shown into a browser on the same Wi-Fi). On the settings page:
    - **Area**: your city, zip code, or "lat, lon"
    - **Radius**: how many miles around it to watch
-   - **CoreScope server**: pick your region from the list (Chicagoland, CascadiaMesh, MSP Mesh, MeshCore CZ,
+   - **CoreScope server**: pick your region from the list (Chicagoland, CascadiaMesh, Florida Mesh, MSP Mesh, MeshCore CZ,
      EastMesh). If your area's CoreScope isn't listed, choose **Not listed: enter it here** and type its address.
      Ask your local mesh group. To check an address, add `/api/observers` to it in a browser: if you see a list
      of observers, MESHtop can use it.
@@ -125,11 +125,26 @@ take turns: whichever connects first has it.
 - **Saved chats:** with an SD card in, everything you send and receive through the panel is saved on the card
   and comes back after a restart. Read it all on the **Messages page**: the link is in the settings page's
   "Your radio" section, or add `/messages` to the panel's address.
+- **Saved chats are not encrypted.** They are plain text on the card, private channels and direct messages
+  included, so anyone who has the card can read them. The settings page's Messages view asks for a PIN (shown
+  on the panel: MESH > My radio > Saved chats). To keep one chat off the card or delete its history, open the
+  chat and tap the card button at the top. To stop saving altogether, untick **Keep my chats on the SD card**
+  on the settings page.
 - **The phone app won't see messages sent from MESHtop.** The radio doesn't keep a copy of what it sends, so
   the phone app has nothing to pick up. That's how MeshCore works today.
 - **"Leave messages for my phone"** (settings page, Your radio): with it on, messages *you receive* stay waiting
   on the radio, so the phone app still gets them when it connects. MESHtop shows channel messages from what your
   radio hears; direct messages only reach the phone app in this mode.
+
+### Emoji
+- **Reading:** emoji in messages and names are drawn in colour on every screen.
+- **Sending:** in the message box, tap **Emoji** above the keyboard. There are four pages; the row at the
+  bottom switches between them, and **abc** goes back to the letters.
+- **Room:** a message has room for 140 letters. An emoji takes the room of 4 or more, and the box shows how
+  much is left.
+- **Plain names:** to see names without their emoji, untick **Show emoji in names** on the settings page.
+- **What looks different from a phone:** combined emoji show as their parts. A flag shows as its two
+  letters, a skin tone as the plain yellow version, and a family as separate faces.
 
 If you have more than one MeshCore radio nearby, put part of your radio's Bluetooth name in **Radio name** on
 the settings page so the panel picks the right one.

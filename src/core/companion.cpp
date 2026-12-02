@@ -1,4 +1,5 @@
 #include "companion.h"
+#include "textfix.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -399,7 +400,7 @@ bool Companion::sendText(const std::string &convId, const std::string &text0) {
   if (state != R_READY && state != R_SYNCING) return false;
   Conv *c = conv(convId);
   if (!c || text0.empty()) return false;
-  std::string text = text0.substr(0, 150);
+  std::string text = utf8Clip(text0, 150);  // never half an emoji
   uint32_t ts = (uint32_t)(now() / 1000);
   RMsg m;
   m.who = selfName.empty() ? "me" : selfName;

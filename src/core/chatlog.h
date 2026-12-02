@@ -2,6 +2,7 @@
 //   v1 <c|d> <channel name> <DM key> <conversation title> <ms> <mine 0|1> <who> <hops> <snr|-> <text>
 // Tabs, newlines and backslashes inside fields are escaped (\t \n \\).
 #pragma once
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -81,6 +82,14 @@ inline bool chatLineDecode(const std::string &line, ChatLine &l) {
   while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
   l.text = chatUnesc(t);
   return l.ts > 0;
+}
+
+// Does this saved line belong to the chat with this key ("c:<channel name, lower case>" or
+// "d:<first 12 of the contact's key>", as Model::chatKey makes them)?
+inline bool chatLineIsOf(const ChatLine &l, const std::string &chatKey) {
+  std::string k = l.isChannel ? "c:" + l.chanName : "d:" + l.dmKey.substr(0, 12);
+  for (auto &ch : k) ch = (char)tolower((unsigned char)ch);
+  return k == chatKey;
 }
 
 inline std::vector<ChatLine> chatParseAll(const std::string &data) {

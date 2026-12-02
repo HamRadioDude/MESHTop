@@ -7,6 +7,10 @@
 #include <WiFi.h>
 #include <esp_heap_caps.h>
 #include <esp_rom_sys.h>
+#include <sdkconfig.h>
+#if CONFIG_IDF_TARGET_ESP32P4
+#include <esp32-hal-hosted.h>
+#endif
 #include <atomic>
 #include <Preferences.h>
 #include <esp_random.h>
@@ -21,6 +25,7 @@
 #include "core/model.h"
 #include "core/companion.h"
 #include "core/chatlog.h"
+#include "core/textfix.h"
 #include "device/ble_radio.h"
 #include "device/board.h"
 #include "device/net.h"
@@ -241,6 +246,20 @@ class DevicePlatform : public st::Platform {
     if (model.cfg.radioOn) ::radio.setState(st::R_SCANNING, "Trying the new PIN...");
   }
   std::string radioName() override { return model.cfg.radioName; }
+  std::string chipNote() override { return net::chipNote(); }
+  void chipUpdate() override {
+    net::Req *r = new net::Req();
+    r->type = net::RQ_CHIP_UPDATE;
+    net::request(r);
+  }
+  int webPin() override { return model.cfg.webPin; }
+  void clearSavedChats(const std::string &chatKey) override {
+    net::Req *r = new net::Req();
+    r->type = net::RQ_CHAT_CLEAR;
+    r->a = "/scopething/chats";
+    r->b = chatKey;
+    net::request(r);
+  }
   void wifiScan() override {
     net::Req *r = new net::Req();
     r->type = net::RQ_WIFI_SCAN;
@@ -334,8 +353,10 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
   bool wasRadioOnly = model.cfg.radioOnly();
   bool areaChanged = c.s.area != model.cfg.area;
   bool serverChanged = !first && c.s.server != model.cfg.server;
+  bool namesChanged = !first && c.s.nameEmoji != model.cfg.nameEmoji;
   dcfg = c;
   model.cfg = c.s;
+  st::emojiInNames() = c.s.nameEmoji;
   model.groupOn[st::G_CONTROL] = c.s.showControl || (lists.groupMask & (1 << st::G_CONTROL));
   if (!first) model.groupOn[st::G_CONTROL] = c.s.showControl;
   setenv("TZ", c.tz.c_str(), 1);
@@ -376,6 +397,7 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
     plat.setBacklight(100);
     plat.dropTileRequests();
     ui::themeChanged();
+    if (namesChanged) ui::namesChanged();
     ui::configChanged();
   }
   bleradio::configure(c.s.radioOn, c.s.radioPin, c.s.radioName);
@@ -456,6 +478,7 @@ static std::string chatFile() {
 static void storeChat(const st::Conv &c, const st::RMsg &m) {
   std::string path = chatFile();
   if (!model.cfg.chatsToSd || model.cfg.demo || path.empty()) return;
+  if (model.isUnsaved(st::Model::chatKey(c.isChannel, c.isChannel ? c.title : c.key))) return;  // "don't save this one"
   st::ChatLine l;
   l.isChannel = c.isChannel;
   l.chanName = c.isChannel ? c.title : "";
@@ -743,10 +766,17 @@ void setup() {
   // priorities take turns, so a tile decode could cut into a frame. The loop sleeps every pass, so they still
   // get all the time the screen doesn't need. (Espressif's LCD FAQ and LVGL both advise this.)
   vTaskPrioritySet(nullptr, 2);
+#if CONFIG_IDF_TARGET_ESP32P4
+  Serial.setTxBufferSize(8192);  // the log goes out through a USB-serial chip: don't let a long line hold up the screen
+#endif
   Serial.begin(115200);
   // Note: no global PSRAM malloc threshold. Wi-Fi/lwIP/WPA must stay in internal RAM on this build;
   // big app data is put in PSRAM explicitly (PStr, ExtAlloc, LVGL hooks, JSON allocator).
+  #if CONFIG_IDF_TARGET_ESP32P4
+  Serial.println("\nMESHtop v" SCOPETHING_VERSION " for CrowPanel Advanced ESP32-P4");
+#else
   Serial.println("\nMESHtop v" SCOPETHING_VERSION " for CrowPanel 7\"");
+#endif
   if (!board::begin()) Serial.println("[main] display init failed");
 
   // Hold a finger on the screen during power-up for ~4 s to forget Wi-Fi
@@ -764,6 +794,10 @@ void setup() {
   }
 
   store::load(dcfg, lists);
+  if (dcfg.s.webPin < 100000 || dcfg.s.webPin > 999999) {  // first start: make the Messages page PIN
+    dcfg.s.webPin = 100000 + (int)(esp_random() % 900000);
+    store::saveCfg(dcfg);
+  }
   model.nowMs = [] { return plat.nowMs(); };
   model.onRoute = [](const st::Route &r) { ui::onRoute(r); };
   model.onAlert = [](const st::Alert &a) { ui::onAlert(a); };
@@ -860,6 +894,19 @@ void loop() {
   lpMark(LP_MAP, lp);
   if (model.cfg.demo && (int32_t)(millis() - nextDemo) >= 0) nextDemo = millis() + demo.tick(model, plat.nowMs());
   lpMark(LP_DEMO, lp);
+#if CONFIG_IDF_TARGET_ESP32P4
+  {  // once the link to the ESP32-C6 is up, say which firmware each side runs: a mismatch is the first suspect
+    static bool said = false;
+    if (!said && hostedIsInitialized()) {
+      said = true;
+      uint32_t a = 0, b = 0, c = 0, x = 0, y = 0, z = 0;
+      hostedGetHostVersion(&a, &b, &c);
+      hostedGetSlaveVersion(&x, &y, &z);
+      Serial.printf("[c6] link to the ESP32-C6 is up: this side %u.%u.%u, the C6's firmware %u.%u.%u (%s)\n", (unsigned)a, (unsigned)b,
+                    (unsigned)c, (unsigned)x, (unsigned)y, (unsigned)z, hostedGetSlaveTargetName());
+    }
+  }
+#endif
   static uint32_t lastMem = 0;
   if (millis() - lastMem > 30000) {
     lastMem = millis();

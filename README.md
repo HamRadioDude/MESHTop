@@ -12,6 +12,18 @@ Free and open source (MIT). By DudeTested (HamRadioDude). https://www.youtube.co
 
 New to this? Start with the step-by-step **[beginner's guide](GUIDE.md)**.
 
+## Which file do I need?
+
+MESHtop runs on two panels. Their firmware files are **not** interchangeable.
+
+| Your panel | Screen | Chip | Get | File names start with |
+|---|---|---|---|---|
+| Elecrow CrowPanel **Advance** 7" | 800 x 480 | ESP32-S3 | the latest **3.1.x** release (stable) | `meshtop-v3...` |
+| Elecrow CrowPanel **Advanced** 7" (also 9", 10.1") with ESP32-P4 | 1024 x 600 | ESP32-P4 + ESP32-C6 | the latest **4.0.0-alpha** pre-release (early test: Bluetooth to the radio isn't working yet) | `meshtop-p4-v4...` |
+
+A file flashed on the wrong panel does no harm. It won't start, and flashing the right file fixes it.
+Everything below, and the guide, describe the ESP32-S3 panel.
+
 ☕ **Like MESHtop?** [Buy me a coffee](https://buymeacoffee.com/hamradiodude). It helps keep the updates coming.
 
 ## Features
@@ -25,6 +37,7 @@ New to this? Start with the step-by-step **[beginner's guide](GUIDE.md)**.
   pop-up when it goes quiet or comes back.
 - **MESH**: a MeshCore companion on the panel, connected to your radio over Bluetooth:
   - chats and channels with a full keyboard, delivery ticks, "heard by N repeaters" with signal and path
+  - **colour emoji** in messages and names, and an emoji keyboard to send them
   - people and repeaters, login and status, **repeater neighbours** and **remote admin** for repeaters you run
   - trace route, **find a route**, "who can hear me?", radio health
   - join hashtag and private channels, region presets, transmit power, Bluetooth PIN
@@ -114,6 +127,12 @@ TLS uses the Mozilla CA bundle in `data/x509_crt_bundle` (regenerate with
 `python3 tools/gen_crt_bundle.py -i cacert.pem` using a fresh certifi `cacert.pem`, then copy `x509_crt_bundle`
 into `data/`).
 
+The emoji pictures in `src/ui/emoji_data.c` are made from Google's Noto Color Emoji font. To regenerate them
+(another font version, other sizes), get `fonts/NotoColorEmoji.ttf` from
+[googlefonts/noto-emoji](https://github.com/googlefonts/noto-emoji) and run
+`python3 tools/make_emoji.py NotoColorEmoji.ttf` (needs Pillow and fontTools). It also rewrites
+`src/core/emoji_ranges.h`, the list of characters that have a picture.
+
 Settings live in the `scopething` NVS namespace and the `/scopething` SD folder (names from before the MESHtop
 rename). Keep them, so updates keep everyone's settings.
 
@@ -126,7 +145,8 @@ rename). Keep them, so updates keep everyone's settings.
 - `src/app` - platform interface and demo mode
 - `sim` - desktop simulator (with a fake MeshCore radio speaking the real frame format); `make -C sim windows`
   builds **MESHtop Desktop**, the screens in a window on Windows for screen recording (demo traffic, real maps)
-- `tools` - build checks (privacy, exFAT), CA bundle generator, screenshot converter
+- `tools` - build checks (privacy, exFAT), CA bundle generator, screenshot converter, emoji table maker
+- `licenses` - licences of artwork compiled into the firmware (the emoji)
 - `tools/mappack` - map pack maker for the memory card (Node.js)
 - `case` - 3D-printable case: bezel, back cover, radio pod, stand, and the full assembly (STEP)
 
@@ -139,7 +159,10 @@ use the map pack maker rather than downloading tiles in bulk.
 ## Credits and licence
 MESHtop is MIT-licensed (see `LICENSE`). It builds on a lot of other people's work: MeshCore, CoreScope, LVGL,
 NimBLE and more, all listed with their licences in [CREDITS.md](CREDITS.md). It's an independent project, not
-affiliated with MeshCore, CoreScope, Elecrow or Seeed Studio.
+affiliated with MeshCore, CoreScope, Elecrow, Seeed Studio or Google.
+
+One file is not MIT: the emoji pictures (`src/ui/emoji_data.c`) are made from Google's Noto Color Emoji and
+stay under its SIL Open Font License 1.1, in [licenses/NotoColorEmoji-OFL.txt](licenses/NotoColorEmoji-OFL.txt).
 
 See [CHANGELOG.md](CHANGELOG.md) for what's new, and [CONTRIBUTING.md](CONTRIBUTING.md) to help.
 

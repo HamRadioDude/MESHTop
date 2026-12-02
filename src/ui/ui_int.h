@@ -5,6 +5,7 @@
 
 #include "lvgl.h"
 #include "core/companion.h"
+#include "fonts.h"
 #include "ui.h"
 
 namespace ui {
@@ -38,7 +39,14 @@ void toggleTheme();  // map button: flip day/night (manual)
 #define C_STAR (T.star)
 #define C_AT (T.at)
 
-constexpr int SCR_W = 800, SCR_H = 480, TOP_H = 40, TAB_H = 52, MAIN_H = SCR_H - TOP_H - TAB_H;  // 388
+// The screen size is a build setting: 800 x 480 on the CrowPanel 7" (ESP32-S3), 1024 x 600 on the ESP32-P4 panel.
+#ifndef MESHTOP_W
+#define MESHTOP_W 800
+#define MESHTOP_H 480
+#endif
+constexpr int SCR_W = MESHTOP_W, SCR_H = MESHTOP_H, TOP_H = 40, TAB_H = 52, MAIN_H = SCR_H - TOP_H - TAB_H;  // 388 at 800 x 480
+// How much bigger than 800 x 480 the screen is: layouts written for 800 x 480 grow by these.
+constexpr int XW = SCR_W - 800, XH = SCR_H - 480;
 
 enum Screen { S_MAP = 0, S_FEED, S_CHAN, S_MINE, S_RADIO, S_STATUS, S_COUNT };
 extern int curScreen;
@@ -46,7 +54,7 @@ extern int curScreen;
 lv_obj_t *mkLabel(lv_obj_t *parent, const lv_font_t *f, uint32_t color, const char *txt = "");
 lv_obj_t *mkBox(lv_obj_t *parent, uint32_t bg, lv_opa_t opa = LV_OPA_COVER);
 lv_obj_t *mkBtn(lv_obj_t *parent, const char *txt, lv_event_cb_t cb, void *ud = nullptr, uint32_t bg = C_BTN,
-                uint32_t fg = C_TEXT, const lv_font_t *f = &lv_font_montserrat_16);
+                uint32_t fg = C_TEXT, const lv_font_t *f = &font16);
 void setBtnText(lv_obj_t *btn, const char *txt);
 void oneLine(lv_obj_t *label);  // truncate with ... on a single line
 void setBtnColors(lv_obj_t *btn, uint32_t bg, uint32_t fg);

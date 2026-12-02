@@ -43,9 +43,7 @@ Platform *P = nullptr;
 int curScreen = S_MAP;
 static bool idle = false;  // untouched for a while: back on the map, dimmed (at night, by default)
 
-static const lv_font_t *F12 = &lv_font_montserrat_12, *F14 = &lv_font_montserrat_14, *F16 = &lv_font_montserrat_16,
-                       *F18 = &lv_font_montserrat_18, *F20 = &lv_font_montserrat_20, *F24 = &lv_font_montserrat_24,
-                       *F28 = &lv_font_montserrat_28;
+static const lv_font_t *F12 = &font12, *F14 = &font14, *F16 = &font16, *F18 = &font18, *F20 = &font20, *F24 = &font24, *F28 = &font28;
 
 // ================================================================ helpers
 lv_obj_t *mkLabel(lv_obj_t *parent, const lv_font_t *f, uint32_t color, const char *txt) {
@@ -126,10 +124,10 @@ std::string fmtSnr(bool has, float v) {
 }
 std::string feedDetail(const Route &r) {
   std::string s;
-  if (!r.txt.empty()) s = r.txt + "  |  ";
+  if (!r.txt.empty()) s = st::displayText(r.txt) + "  |  ";
   s += std::to_string(r.hops) + (r.hops == 1 ? " hop" : " hops");
   if (r.hasSnr) s += "  |  SNR " + fmtSnr(true, r.snr);
-  if (!r.obs.empty()) s += "  |  via " + r.obs;
+  if (!r.obs.empty()) s += "  |  via " + displayName(r.obs);
   return s;
 }
 bool passes(const Route &r) { return M->groupOn[r.group]; }
@@ -494,7 +492,7 @@ static void renderFeed() {
     lv_obj_set_style_text_color(fr.tag, lv_color_hex(c), 0);
     lv_obj_set_style_border_color(fr.tagBox, lv_color_hex(c), 0);
     lv_obj_set_style_border_opa(fr.tagBox, 120, 0);
-    lv_label_set_text(fr.who, r.who.c_str());
+    lv_label_set_text(fr.who, displayName(r.who).c_str());
     lv_label_set_text(fr.det, feedDetail(r).c_str());
     lv_label_set_text(fr.ago, ago(r.ts).c_str());
     lv_obj_set_style_border_width(fr.box, r.mine ? 4 : 0, 0);
@@ -624,7 +622,7 @@ static void renderChanList() {
     lv_obj_set_style_border_color(r.box, lv_color_hex(sel ? C_ACC : T.listLine), 0);
     lv_obj_set_style_border_width(r.box, sel ? 3 : 1, 0);
     bool muted = M->isMuted(c.name);
-    lv_label_set_text(r.name, muted ? (LV_SYMBOL_MUTE "  " + c.name).c_str() : c.name.c_str());
+    lv_label_set_text(r.name, ((muted ? LV_SYMBOL_MUTE "  " : "") + displayName(c.name)).c_str());
     lv_obj_set_style_text_color(r.name, lv_color_hex(muted ? C_DIM : C_TEXT), 0);
     lv_obj_set_style_bg_color(r.badge, lv_color_hex(muted ? C_DIM2 : C_AT), 0);
     std::string last = c.who.empty() ? c.last : c.who + ": " + c.last;
@@ -689,7 +687,7 @@ static void renderMessages(bool toEnd) {
       auto &list = it->second;
       for (auto &m : list) {
         MRow &r = msgRow(n++);
-        lv_label_set_text(r.who, m.who.c_str());
+        lv_label_set_text(r.who, displayName(m.who).c_str());
         lv_label_set_text(r.ago, ago(m.ts).c_str());
         lv_label_set_text(r.text, st::displayText(m.text).c_str());
         std::string meta;
@@ -773,7 +771,7 @@ static NCard &ncard(size_t i) {
     NCard c;
     size_t idx = ncards.size();
     c.box = mkBox(mineList, C_PANEL);
-    lv_obj_set_size(c.box, 382, 160);
+    lv_obj_set_size(c.box, 382 + XW / 2, 160);
     lv_obj_set_style_radius(c.box, 12, 0);
     lv_obj_set_style_border_width(c.box, 1, 0);
     lv_obj_set_style_border_color(c.box, lv_color_hex(C_LINE), 0);
@@ -818,7 +816,7 @@ static void renderMine() {
     lv_obj_set_style_bg_color(c.box, lv_color_hex(alt ? C_PANEL_ALT : C_PANEL), 0);
     lv_obj_set_style_border_color(c.box, lv_color_hex(alt ? T.border2 : C_LINE), 0);
     lv_obj_set_style_bg_color(c.dot, lv_color_hex(stc[m.status]), 0);
-    lv_label_set_text(c.name, m.name.c_str());
+    lv_label_set_text(c.name, displayName(m.name.c_str(), m.key.c_str()).c_str());
     std::string r = roleName(m.role);
     upper(r);
     lv_label_set_text(c.role, r.c_str());
@@ -837,14 +835,16 @@ static void renderMine() {
 
 // ================================================================ STATUS
 static lv_obj_t *stVal[4], *stInfo[7], *obsList, *obsCount, *qrSetup, *setupUrl, *obsHead, *radioBox, *dsPanel;
+static lv_obj_t *chipLbl, *chipBtn;
+static bool chipArmed = false;
 static std::vector<lv_obj_t *> obsRows;
 static std::string lastSetupUrl;
 static void buildStatus(lv_obj_t *s) {
   static const char *tl[] = {"CONNECTION", "PACKETS / MIN", "NODES KNOWN", "ON MAP"};
   for (int i = 0; i < 4; i++) {
     lv_obj_t *t = mkBox(s, C_PANEL);
-    lv_obj_set_pos(t, 12 + i * 196, 10);
-    lv_obj_set_size(t, 188, 66);
+    lv_obj_set_pos(t, 12 + i * (196 + XW / 4), 10);
+    lv_obj_set_size(t, 188 + XW / 4, 66);
     lv_obj_set_style_radius(t, 10, 0);
     lv_obj_set_style_border_width(t, 1, 0);
     lv_obj_set_style_border_color(t, lv_color_hex(C_LINE), 0);
@@ -855,7 +855,7 @@ static void buildStatus(lv_obj_t *s) {
   }
   lv_obj_t *info = mkBox(s, C_PANEL);
   lv_obj_set_pos(info, 12, 86);
-  lv_obj_set_size(info, 470, MAIN_H - 96);
+  lv_obj_set_size(info, 470 + XW / 2, MAIN_H - 96);
   lv_obj_set_style_radius(info, 10, 0);
   lv_obj_set_style_border_width(info, 1, 0);
   lv_obj_set_style_border_color(info, lv_color_hex(C_LINE), 0);
@@ -875,6 +875,26 @@ static void buildStatus(lv_obj_t *s) {
   lv_obj_t *wifiBtn = mkBtn(info, "Wi-Fi", [](lv_event_t *) { showWifiSetup(); }, nullptr, C_BTN, C_ACC, F14);
   lv_obj_set_size(wifiBtn, 86, 30);
   lv_obj_set_pos(wifiBtn, 370, 96);
+  // Panels with a separate Wi-Fi/Bluetooth chip: shown only while its firmware needs updating.
+  chipLbl = mkLabel(info, F12, C_STAR, "");
+  lv_obj_set_width(chipLbl, 440 + XW / 2);
+  lv_label_set_long_mode(chipLbl, LV_LABEL_LONG_WRAP);
+  lv_obj_set_pos(chipLbl, 12, MAIN_H - 96 - 86);
+  chipBtn = mkBtn(info, "Update the Wi-Fi chip", [](lv_event_t *) {
+    touched();
+    if (!chipArmed) {  // first tap: say what will happen
+      chipArmed = true;
+      setBtnText(chipBtn, "Tap again to update (about 2 minutes, keep the power on)");
+      return;
+    }
+    chipArmed = false;
+    setBtnText(chipBtn, "Updating...");
+    P->chipUpdate();
+  }, nullptr, C_ACC, T.onAcc, F14);
+  lv_obj_set_size(chipBtn, 440 + XW / 2, 36);
+  lv_obj_set_pos(chipBtn, 12, MAIN_H - 96 - 46);
+  hide(chipLbl, true);
+  hide(chipBtn, true);
   lv_obj_t *dimBtn = mkBtn(info, "Dimming", [](lv_event_t *) { showDimChoice(); }, nullptr, C_BTN, C_ACC, F14);
   lv_obj_set_size(dimBtn, 86, 30);
   lv_obj_set_pos(dimBtn, 370, 142);
@@ -909,8 +929,8 @@ static void buildStatus(lv_obj_t *s) {
   lv_obj_set_pos(ct, 336, 188);
 
   lv_obj_t *op = mkBox(s, C_PANEL);
-  lv_obj_set_pos(op, 492, 86);
-  lv_obj_set_size(op, 296, MAIN_H - 96);
+  lv_obj_set_pos(op, 492 + XW / 2, 86);
+  lv_obj_set_size(op, 296 + XW / 2, MAIN_H - 96);
   lv_obj_set_style_radius(op, 10, 0);
   lv_obj_set_style_border_width(op, 1, 0);
   lv_obj_set_style_border_color(op, lv_color_hex(C_LINE), 0);
@@ -918,7 +938,7 @@ static void buildStatus(lv_obj_t *s) {
   lv_obj_set_pos(obsHead, 12, 10);
   obsCount = mkLabel(op, F14, C_DIM, "0");
   lv_obj_align(obsCount, LV_ALIGN_TOP_RIGHT, -12, 10);
-  obsList = mkScroll(op, 0, 34, 296, MAIN_H - 96 - 36);
+  obsList = mkScroll(op, 0, 34, 296 + XW / 2, MAIN_H - 96 - 36);
   lv_obj_set_style_pad_hor(obsList, 12, 0);
   // radio only: what your radio is doing, in place of CoreScope's observers
   radioBox = mkLabel(op, F14, C_TEXT, "");
@@ -1045,6 +1065,12 @@ void showDataSource() {
 }
 static void renderStatus() {
   int64_t now = P->nowMs();
+  {
+    std::string note = P->chipNote();
+    hide(chipLbl, note.empty());
+    hide(chipBtn, note.empty());
+    if (!note.empty() && strcmp(lv_label_get_text(chipLbl), note.c_str())) lv_label_set_text(chipLbl, (note + ". Updating it is needed for Bluetooth to your radio.").c_str());
+  }
   static const char *cn[] = {"Connecting", "LIVE", "Offline", "Demo"};
   bool ro = radioOnlyMode();
   Companion *rad = P->radio();
@@ -1086,7 +1112,7 @@ static void renderStatus() {
   lv_label_set_text(stInfo[4], P->netInfo().c_str());
   std::string card = P->cardInfo();
   if (card != lv_label_get_text(stInfo[5])) lv_label_set_text(stInfo[5], card.c_str());  // same text: keep it scrolling
-  lv_label_set_text(stInfo[6], ("MESHtop " + P->version() + " for CrowPanel 7\"").c_str());
+  lv_label_set_text(stInfo[6], ("MESHtop " + P->version() + (SCR_W > 800 ? " for CrowPanel P4" : " for CrowPanel 7\"")).c_str());
   std::string url = P->settingsUrl();
   if (url != lastSetupUrl) {
     lastSetupUrl = url;
@@ -1127,7 +1153,7 @@ static void renderObservers() {
     auto &o = obs[i];
     bool fresh = o.last && now - o.last < 15 * 60000;
     lv_obj_set_style_bg_color(lv_obj_get_child(r, 0), lv_color_hex(fresh ? 0x3DDC97 : 0x5A6675), 0);
-    lv_label_set_text(lv_obj_get_child(r, 1), o.name.empty() ? o.id.substr(0, 8).c_str() : o.name.c_str());
+    lv_label_set_text(lv_obj_get_child(r, 1), o.name.empty() ? o.id.substr(0, 8).c_str() : displayName(o.name, o.id).c_str());
     std::string sub = (o.iata.empty() ? std::string("") : o.iata + "  |  ") + "seen " + ago(o.last) + " ago";
     lv_label_set_text(lv_obj_get_child(r, 2), sub.c_str());
     lv_label_set_text_fmt(lv_obj_get_child(r, 3), "%d/h", o.pkh);
@@ -1201,7 +1227,7 @@ static void renderFind() {
     mkLabel(findWatch, F14, C_DIM2, "Not watching any @mentions yet. Tap  @ Watch  on a node.");
   }
   for (auto &w : ws) {
-    std::string t = "@" + w.name + (w.src == 0 ? "  " LV_SYMBOL_CLOSE : (w.src == 2 ? "  (My Node)" : "  (settings)"));
+    std::string t = "@" + displayName(w.name) + (w.src == 0 ? "  " LV_SYMBOL_CLOSE : (w.src == 2 ? "  (My Node)" : "  (settings)"));
     lv_obj_t *c = mkBtn(findWatch, t.c_str(), nullptr, nullptr, w.src == 0 ? T.atBg : C_PANEL, w.src == 0 ? C_AT : C_DIM2, F14);
     lv_obj_set_height(c, 32);
     lv_obj_set_style_radius(c, 16, 0);
@@ -1228,7 +1254,7 @@ static void renderFind() {
       RRow r;
       size_t idx = resRows.size();
       r.box = mkBox(findRes, (idx & 1) ? T.rowAlt : C_BG);
-      lv_obj_set_size(r.box, 776, 54);
+      lv_obj_set_size(r.box, 776 + XW, 54);
       r.name = mkLabel(r.box, F18, C_TEXT);
       lv_obj_set_pos(r.name, 12, 6);
       lv_obj_set_width(r.name, 430);
@@ -1252,7 +1278,7 @@ static void renderFind() {
       hide(r.box, true);
       continue;
     }
-    lv_label_set_text(r.name, nd->name.c_str());
+    lv_label_set_text(r.name, displayName(nd->name.c_str(), nd->key.c_str()).c_str());
     std::string role = roleName(nd->role);
     upper(role);
     std::string sub = role + "  |  " + nd->key.substr(0, 8) + (nd->last ? "  |  heard " + ago(nd->last) + " ago" : "");
@@ -1293,18 +1319,18 @@ static void buildFind() {
       },
       LV_EVENT_VALUE_CHANGED, nullptr);
   lv_obj_t *done = mkBtn(findPanel, "Done", [](lv_event_t *) { hide(findPanel, true); mineDirty = true; }, nullptr, C_BTN, C_TEXT, F18);
-  lv_obj_set_pos(done, 672, 8);
+  lv_obj_set_pos(done, 672 + XW, 8);
   lv_obj_set_size(done, 118, 46);
   findWatch = mkBox(findPanel, C_BG);
   lv_obj_set_pos(findWatch, 10, 60);
-  lv_obj_set_size(findWatch, 780, 38);
+  lv_obj_set_size(findWatch, 780 + XW, 38);
   lv_obj_add_flag(findWatch, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_scroll_dir(findWatch, LV_DIR_HOR);
   lv_obj_set_scrollbar_mode(findWatch, LV_SCROLLBAR_MODE_OFF);
   lv_obj_set_flex_flow(findWatch, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(findWatch, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(findWatch, 8, 0);
-  findRes = mkScroll(findPanel, 12, 102, 776, 164);
+  findRes = mkScroll(findPanel, 12, 102, 776 + XW, 164 + XH);
   findHint = mkLabel(findRes, F16, C_DIM, "");
   lv_obj_set_style_pad_all(findHint, 16, 0);
   findKb = lv_keyboard_create(findPanel);
@@ -1383,8 +1409,8 @@ static void renderAlerts() {
     auto &a = M->alerts[i];
     lv_obj_t *r = alertRows[i];
     lv_obj_set_style_bg_color(lv_obj_get_child(r, 0), lv_color_hex(a.color), 0);
-    lv_label_set_text(lv_obj_get_child(r, 1), a.title.c_str());
-    lv_label_set_text(lv_obj_get_child(r, 2), a.body.c_str());
+    lv_label_set_text(lv_obj_get_child(r, 1), displayName(a.title).c_str());
+    lv_label_set_text(lv_obj_get_child(r, 2), st::displayText(a.body).c_str());
     lv_label_set_text(lv_obj_get_child(r, 3), ago(a.ts).c_str());
     hide(r, false);
   }
@@ -1534,11 +1560,11 @@ static void buildSetup() {
   lv_obj_set_pos(t2, 24, 54);
   setupStatus = mkLabel(setupPanel, F14, C_STAR, "");
   lv_obj_set_pos(setupStatus, 24, 80);
-  lv_obj_set_width(setupStatus, 470);
+  lv_obj_set_width(setupStatus, 470 + XW);
   lv_label_set_long_mode(setupStatus, LV_LABEL_LONG_WRAP);
   setupList = mkBox(setupPanel, C_PANEL);
   lv_obj_set_pos(setupList, 24, 122);
-  lv_obj_set_size(setupList, 470, 290);
+  lv_obj_set_size(setupList, 470 + XW, 290 + XH);
   lv_obj_set_style_radius(setupList, 12, 0);
   lv_obj_set_style_border_width(setupList, 1, 0);
   lv_obj_set_style_border_color(setupList, lv_color_hex(C_LINE), 0);
@@ -1552,7 +1578,7 @@ static void buildSetup() {
     renderWifiList();
     P->wifiScan();
   }, nullptr, C_BTN, C_TEXT, F14);
-  lv_obj_set_pos(setupScanBtn, 24, 422);
+  lv_obj_set_pos(setupScanBtn, 24, 422 + XH);
   lv_obj_set_height(setupScanBtn, 44);
   lv_obj_t *hidden = mkBtn(setupPanel, "Hidden network...", [](lv_event_t *) {
     askText("Network name", "Type the exact Wi-Fi name (capital letters count).", "", 32, "Next", [](const std::string &ssid) {
@@ -1566,25 +1592,25 @@ static void buildSetup() {
       return true;
     });
   }, nullptr, C_BTN, C_TEXT, F14);
-  lv_obj_set_pos(hidden, 180, 422);
+  lv_obj_set_pos(hidden, 180, 422 + XH);
   lv_obj_set_height(hidden, 44);
 
   // plan B: the phone hotspot
   setupPhone = mkLabel(setupPanel, F16, C_TEXT, "Or use your phone");
-  lv_obj_set_pos(setupPhone, 540, 92);
+  lv_obj_set_pos(setupPhone, 540 + XW, 92);
   setupQr = lv_qrcode_create(setupPanel);
   lv_qrcode_set_size(setupQr, 170);
   lv_qrcode_set_dark_color(setupQr, lv_color_hex(0x0A0E13));
   lv_qrcode_set_light_color(setupQr, lv_color_white());
   lv_obj_set_style_border_color(setupQr, lv_color_white(), 0);
   lv_obj_set_style_border_width(setupQr, 6, 0);
-  lv_obj_set_pos(setupQr, 548, 122);
+  lv_obj_set_pos(setupQr, 548 + XW, 122);
   setupSsid = mkLabel(setupPanel, F12, C_DIM, "");
-  lv_obj_set_pos(setupSsid, 520, 312);
+  lv_obj_set_pos(setupSsid, 520 + XW, 312);
   lv_obj_set_width(setupSsid, 250);
   lv_label_set_long_mode(setupSsid, LV_LABEL_LONG_WRAP);
   lv_obj_t *ft = mkLabel(setupPanel, F12, C_DIM2, "The panel needs 2.4 GHz Wi-Fi.\nTo change Wi-Fi later: settings page > Reset Wi-Fi.");
-  lv_obj_set_pos(ft, 520, 412);
+  lv_obj_set_pos(ft, 520 + XW, 412 + XH);
   lv_obj_set_width(ft, 262);
   lv_label_set_long_mode(ft, LV_LABEL_LONG_WRAP);
   // no Wi-Fi at all? Radio only works without it (the label becomes "Close" once radio only is on)
@@ -1596,7 +1622,7 @@ static void buildSetup() {
       showScreen(S_RADIO);
     }
   }, nullptr, C_BTN, C_ACC, F14);
-  lv_obj_set_pos(setupSkip, 520, 20);
+  lv_obj_set_pos(setupSkip, 520 + XW, 20);
   lv_obj_set_size(setupSkip, 256, 44);
   hide(setupPanel, true);
 }
@@ -1803,7 +1829,7 @@ static void buildAll() {
 static void setPalette(bool day) {
   T = day ? DAY : DARK;
   lv_display_t *d = lv_display_get_default();
-  lv_theme_t *th = lv_theme_default_init(d, lv_color_hex(T.acc), lv_color_hex(T.star), T.dark, LV_FONT_DEFAULT);
+  lv_theme_t *th = lv_theme_default_init(d, lv_color_hex(T.acc), lv_color_hex(T.star), T.dark, &font14);
   lv_display_set_theme(d, th);
 }
 
@@ -1814,8 +1840,8 @@ static bool wantDay() {
   return sunAltitude(M->center.lat, M->center.lon, P->nowMs()) > -4;  // auto: day from dawn to dusk
 }
 
-static void applyTheme(bool day) {
-  if (day == dayMode()) return;
+// Build every screen again with this palette (a theme change, or names that must all be drawn afresh).
+static void rebuildUi(bool day) {
   int was = curScreen;
   setPalette(day);
   mapResetObjects();
@@ -1836,6 +1862,10 @@ static void applyTheme(bool day) {
   mapMarkDirty();
   updateTopBar();
 }
+static void applyTheme(bool day) {
+  if (day != dayMode()) rebuildUi(day);
+}
+void namesChanged() { rebuildUi(dayMode()); }
 
 void toggleTheme() {
   bool day = !dayMode();
@@ -1866,8 +1896,8 @@ void onAlert(const Alert &a) {
   bannerAlert = a;
   unseenAlerts++;
   lv_obj_set_style_bg_color(bannerBar, lv_color_hex(a.color), 0);
-  lv_label_set_text(bannerTitle, a.title.c_str());
-  lv_label_set_text(bannerText, a.body.c_str());
+  lv_label_set_text(bannerTitle, displayName(a.title).c_str());
+  lv_label_set_text(bannerText, st::displayText(a.body).c_str());
   hide(bannerText, a.body.empty());
   hide(banner, false);
   lv_timer_reset(bannerTimer);

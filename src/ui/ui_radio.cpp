@@ -15,8 +15,7 @@
 namespace ui {
 using namespace st;
 
-static const lv_font_t *F12 = &lv_font_montserrat_12, *F14 = &lv_font_montserrat_14, *F16 = &lv_font_montserrat_16,
-                       *F18 = &lv_font_montserrat_18, *F20 = &lv_font_montserrat_20, *F24 = &lv_font_montserrat_24;
+static const lv_font_t *F12 = &font12, *F14 = &font14, *F16 = &font16, *F18 = &font18, *F20 = &font20, *F24 = &font24, *F28 = &font28;
 
 static Companion *R() { return P->radio(); }
 static bool ready() { return R() && R()->state == R_READY; }
@@ -180,7 +179,8 @@ static void modalExtra(const char *label, std::function<void()> cb) {  // after 
   hide(modalAlt, false);
 }
 
-static lv_obj_t *promptPanel, *promptTitle, *promptHint, *promptTa, *promptKb, *promptOk, *promptChips;
+static lv_obj_t *promptPanel, *promptTitle, *promptHint, *promptTa, *promptKb, *promptOk, *promptChips, *promptCount;
+static int promptMax = 0;  // the most bytes the box may hold: that is what the radio counts, and an emoji is 4 or more
 static std::function<bool(const std::string &)> promptCb;
 static void promptClose() { hide(promptPanel, true); }
 static void promptSubmit() {
@@ -188,15 +188,136 @@ static void promptSubmit() {
   if (promptCb && !promptCb(t)) return;  // callback can refuse (stays open)
   promptClose();
 }
+
+// ---- emoji on the message keyboard
+// Four pages of thirty. VS marks the ones that are plain text symbols unless U+FE0F follows them: phones need
+// that mark to show the colour version, so it is sent along (the panel draws it as nothing).
+#define VS 0x80000000u
+static const uint32_t EMOJI_PAGES[4][30] = {
+    {0x1F600, 0x1F602, 0x1F923, 0x1F60A, 0x1F609, 0x1F60D, 0x1F60E, 0x1F914, 0x1F644, 0x1F605,  // faces
+     0x1F622, 0x1F62D, 0x1F621, 0x1F631, 0x1F634, 0x1F92F, 0x1F973, 0x1F62C, 0x1F937, 0x1F926,
+     0x1F44D, 0x1F44E, 0x1F44F, 0x1F64F, 0x1F4AA, 0x1F44B, 0x270C | VS, 0x1F91E, 0x1F44C, 0x1F91D},  // hands
+    {0x2764 | VS, 0x1F9E1, 0x1F49B, 0x1F49A, 0x1F499, 0x1F49C, 0x1F494, 0x1F525, 0x2B50, 0x2728,  // hearts, signs
+     0x2705, 0x274C, 0x26A0 | VS, 0x2753, 0x2757, 0x1F4AF, 0x1F389, 0x1F382, 0x1F381, 0x1F3C6,
+     0x2B06 | VS, 0x2B07 | VS, 0x2B05 | VS, 0x27A1 | VS, 0x1F504, 0x1F197, 0x1F198, 0x1F6AB, 0x1F4A4, 0x1F440},
+    {0x1F4E1, 0x1F4FB, 0x1F4F6, 0x1F50B, 0x1F50C, 0x1F4A1, 0x1F527, 0x1F6E0 | VS, 0x1F4BB, 0x1F4F1,  // radio, gear
+     0x1F3E0, 0x26F0 | VS, 0x1F3D5 | VS, 0x26FA, 0x1F332, 0x1F5FA | VS, 0x1F9ED, 0x1F4CD, 0x1F697, 0x1F699,  // places
+     0x2708 | VS, 0x1F681, 0x1F6B2, 0x1F97E, 0x1F392, 0x1F526, 0x23F0, 0x1F4C5, 0x1F512, 0x1F511},
+    {0x2600 | VS, 0x1F324 | VS, 0x2601 | VS, 0x1F327 | VS, 0x26C8 | VS, 0x2744 | VS, 0x1F32A | VS, 0x1F308, 0x1F319, 0x26A1,  // weather
+     0x2615, 0x1F37A, 0x1F37B, 0x1F355, 0x1F354, 0x1F32E, 0x1F369, 0x1F34E, 0x1F953, 0x1F943,  // food and drink
+     0x1F436, 0x1F431, 0x1F43B, 0x1F98A, 0x1F98C, 0x1F985, 0x1F989, 0x1F41F, 0x1F41D, 0x1F986},  // animals
+};
+enum { EK_ABC = 30, EK_TAB = 31, EK_SPACE = 35, EK_BACK = 36, EK_COUNT = 37 };  // the bottom row, after the thirty
+struct EmojiKeys {  // the pages the way LVGL's keyboard wants them
+  char text[4][30][8];  // an emoji, some with U+FE0F after it
+  char tab[4][5];
+  const char *map[4][EK_COUNT + 4];  // + three row breaks and the end mark
+  lv_buttonmatrix_ctrl_t ctrl[4][EK_COUNT];
+};
+static EmojiKeys *emojiKeys = nullptr;  // built once, in LVGL's heap: on the panel that is the big memory, not the scarce internal one
+static int emojiPage = 0;               // the page shown last time
+static bool emojiKeysInit() {
+  if (emojiKeys) return true;
+  emojiKeys = (EmojiKeys *)lv_malloc(sizeof(EmojiKeys));
+  if (!emojiKeys) return false;
+  EmojiKeys &K = *emojiKeys;
+  for (int p = 0; p < 4; p++) {
+    snprintf(K.tab[p], sizeof K.tab[p], "%s", utf8(EMOJI_PAGES[p][0] & ~VS).c_str());  // a page's first emoji is its tab
+    for (int k = 0; k < 30; k++)
+      snprintf(K.text[p][k], sizeof K.text[p][k], "%s%s", utf8(EMOJI_PAGES[p][k] & ~VS).c_str(), EMOJI_PAGES[p][k] & VS ? "\xEF\xB8\x8F" : "");
+  }
+  for (int p = 0; p < 4; p++) {
+    int m = 0, c = 0;
+    for (int k = 0; k < 30; k++) {
+      K.map[p][m++] = K.text[p][k];
+      K.ctrl[p][c++] = (lv_buttonmatrix_ctrl_t)(1 | LV_BUTTONMATRIX_CTRL_NO_REPEAT);
+      if (k % 10 == 9) K.map[p][m++] = "\n";
+    }
+    K.map[p][m++] = "abc";
+    K.ctrl[p][c++] = (lv_buttonmatrix_ctrl_t)(2 | LV_KEYBOARD_CTRL_BUTTON_FLAGS);
+    for (int t = 0; t < 4; t++) {
+      K.map[p][m++] = K.tab[t];
+      K.ctrl[p][c++] = (lv_buttonmatrix_ctrl_t)(1 | LV_BUTTONMATRIX_CTRL_NO_REPEAT | LV_BUTTONMATRIX_CTRL_CLICK_TRIG | (t == p ? LV_BUTTONMATRIX_CTRL_CHECKED : 0));
+    }
+    K.map[p][m++] = " ";
+    K.ctrl[p][c++] = (lv_buttonmatrix_ctrl_t)2;
+    K.map[p][m++] = LV_SYMBOL_BACKSPACE;
+    K.ctrl[p][c++] = (lv_buttonmatrix_ctrl_t)(2 | LV_BUTTONMATRIX_CTRL_CHECKED);
+    K.map[p][m] = "";
+  }
+  return true;
+}
+#undef VS
+// Backspace: an emoji goes together with the marks after it that draw nothing (U+FE0F, a skin tone, a joiner),
+// so one press never seems to do nothing.
+static void promptDeleteBack() {
+  for (int i = 0; i < 8; i++) {
+    std::string t = lv_textarea_get_text(promptTa);
+    size_t at = utf8Offset(t, lv_textarea_get_cursor_pos(promptTa));
+    if (at == 0) return;
+    uint32_t cp = utf8Before(t, at);
+    lv_textarea_delete_char(promptTa);
+    if (!isEmojiModifier(cp)) return;
+  }
+}
+static void promptCountShow() {
+  int left = promptMax - (int)strlen(lv_textarea_get_text(promptTa));
+  lv_label_set_text_fmt(promptCount, "%d left", left < 0 ? 0 : left);
+  lv_obj_set_style_text_color(promptCount, lv_color_hex(left <= 10 ? C_STAR : C_DIM), 0);
+}
+// The length limit is in bytes. Letters are one each, so nothing changes for plain text; an emoji that doesn't
+// fit any more is taken back out.
+static void promptTextChanged(lv_event_t *) {
+  static bool busy = false;
+  if (busy) return;
+  busy = true;
+  for (int i = 0; i < 16 && promptMax > 0 && (int)strlen(lv_textarea_get_text(promptTa)) > promptMax; i++) lv_textarea_delete_char(promptTa);
+  busy = false;
+  promptCountShow();
+}
+static void promptKey(lv_event_t *e) {
+  lv_obj_t *kb = (lv_obj_t *)lv_event_get_target(e);
+  uint32_t id = lv_buttonmatrix_get_selected_button(kb);
+  if (id == LV_BUTTONMATRIX_BUTTON_NONE) return;
+  lv_keyboard_mode_t mode = lv_keyboard_get_mode(kb);
+  if (mode >= LV_KEYBOARD_MODE_USER_1 && mode <= LV_KEYBOARD_MODE_USER_4) {  // an emoji page: every key is ours
+    int page = (int)mode - (int)LV_KEYBOARD_MODE_USER_1;
+    if (id < 30) lv_textarea_add_text(promptTa, emojiKeys->text[page][id]);
+    else if (id == EK_ABC) lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+    else if (id < EK_SPACE) {
+      emojiPage = (int)id - EK_TAB;
+      lv_keyboard_set_mode(kb, (lv_keyboard_mode_t)((int)LV_KEYBOARD_MODE_USER_1 + emojiPage));
+    } else if (id == EK_SPACE) lv_textarea_add_text(promptTa, " ");
+    else promptDeleteBack();
+    return;
+  }
+  const char *txt = lv_buttonmatrix_get_button_text(kb, id);
+  if (txt && !strcmp(txt, LV_SYMBOL_BACKSPACE)) promptDeleteBack();
+  else lv_keyboard_def_event_cb(e);
+}
+static void promptEmojiKeys(lv_event_t *) {
+  if (emojiKeys) lv_keyboard_set_mode(promptKb, (lv_keyboard_mode_t)((int)LV_KEYBOARD_MODE_USER_1 + emojiPage));
+}
+
 static void prompt(const std::string &title, const std::string &hint, const std::string &initial, int maxLen, const char *okLabel,
-                   std::function<bool(const std::string &)> cb, const std::vector<std::string> &chips = {}) {
+                   std::function<bool(const std::string &)> cb, const std::vector<std::string> &chips = {}, bool emoji = false) {
   lv_label_set_text(promptTitle, title.c_str());
   lv_label_set_text(promptHint, hint.c_str());
+  promptMax = maxLen;
   lv_textarea_set_max_length(promptTa, maxLen);
   lv_textarea_set_text(promptTa, initial.c_str());
+  lv_keyboard_set_mode(promptKb, LV_KEYBOARD_MODE_TEXT_LOWER);
+  if (!emojiKeys) emoji = false;  // no memory for the emoji pages: the plain message box
+  hide(promptCount, !emoji);
+  promptCountShow();
   setBtnText(promptOk, okLabel);
   promptCb = std::move(cb);
   lv_obj_clean(promptChips);
+  if (emoji) {  // the way into the emoji pages; "abc" on them leads back to the letters
+    lv_obj_t *b = mkBtn(promptChips, "\xF0\x9F\x98\x80  Emoji", promptEmojiKeys, nullptr, C_PANEL, C_TEXT, F14);
+    lv_obj_set_height(b, 34);
+    lv_obj_set_style_radius(b, 17, 0);
+  }
   for (auto &c : chips) {
     lv_obj_t *b = mkBtn(promptChips, c.c_str(), [](lv_event_t *e) {
       lv_obj_t *btn = (lv_obj_t *)lv_event_get_current_target(e);
@@ -208,7 +329,7 @@ static void prompt(const std::string &title, const std::string &hint, const std:
     lv_obj_set_height(b, 34);
     lv_obj_set_style_radius(b, 17, 0);
   }
-  hide(promptChips, chips.empty());
+  hide(promptChips, chips.empty() && !emoji);
   hide(promptPanel, false);
   lv_obj_move_foreground(promptPanel);
 }
@@ -243,14 +364,19 @@ static void buildOverlays(lv_obj_t *scr) {
   lv_obj_set_pos(promptTitle, 14, 10);
   promptHint = mkLabel(promptPanel, F12, C_DIM, "");
   lv_obj_set_pos(promptHint, 14, 38);
-  lv_obj_set_width(promptHint, 640);
+  lv_obj_set_width(promptHint, 560);
   oneLine(promptHint);
+  promptCount = mkLabel(promptPanel, F12, C_DIM, "");  // room left, for messages
+  lv_obj_set_pos(promptCount, 580, 38);
+  lv_obj_set_width(promptCount, 70);
+  lv_obj_set_style_text_align(promptCount, LV_TEXT_ALIGN_RIGHT, 0);
   promptTa = lv_textarea_create(promptPanel);
   lv_obj_set_pos(promptTa, 10, 58);
   lv_obj_set_size(promptTa, 640, 92);
   lv_obj_set_style_text_font(promptTa, F20, 0);
   lv_obj_set_style_bg_color(promptTa, lv_color_hex(C_PANEL), 0);
   lv_obj_add_state(promptTa, LV_STATE_FOCUSED);
+  lv_obj_add_event_cb(promptTa, promptTextChanged, LV_EVENT_VALUE_CHANGED, nullptr);
   promptOk = mkBtn(promptPanel, "OK", [](lv_event_t *) { promptSubmit(); }, nullptr, C_ACC, T.onAcc, F18);
   lv_obj_set_pos(promptOk, 662, 10);
   lv_obj_set_size(promptOk, 128, 66);
@@ -271,6 +397,11 @@ static void buildOverlays(lv_obj_t *scr) {
   lv_obj_align(promptKb, LV_ALIGN_BOTTOM_MID, 0, 0);
   lv_keyboard_set_textarea(promptKb, promptTa);
   lv_obj_set_style_text_font(promptKb, F18, 0);
+  if (emojiKeysInit())
+    for (int p = 0; p < 4; p++) lv_keyboard_set_map(promptKb, (lv_keyboard_mode_t)((int)LV_KEYBOARD_MODE_USER_1 + p), emojiKeys->map[p], emojiKeys->ctrl[p]);
+  lv_keyboard_set_mode(promptKb, LV_KEYBOARD_MODE_TEXT_LOWER);
+  lv_obj_remove_event_cb(promptKb, lv_keyboard_def_event_cb);  // ours first: emoji pages, and backspace over an emoji
+  lv_obj_add_event_cb(promptKb, promptKey, LV_EVENT_VALUE_CHANGED, nullptr);
   lv_obj_add_event_cb(promptKb, [](lv_event_t *) { promptSubmit(); }, LV_EVENT_READY, nullptr);
   lv_obj_add_event_cb(promptKb, [](lv_event_t *) { promptClose(); }, LV_EVENT_CANCEL, nullptr);
   hide(promptPanel, true);
@@ -416,8 +547,38 @@ static void showSection(int s) {
 }
 
 // ================================================================ CHATS
-static lv_obj_t *convList, *paneTitle, *paneSub, *msgList, *msgEmpty, *composeBtn, *quickRow, *chatEmpty, *muteBtn;
+static lv_obj_t *convList, *paneTitle, *paneSub, *msgList, *msgEmpty, *composeBtn, *quickRow, *chatEmpty, *muteBtn, *saveBtn;
 static std::string curConv;
+// The open chat as the "don't save" list and the card know it: a channel by name, a contact by key.
+static std::string chatKeyOf(const Conv &c) { return st::Model::chatKey(c.isChannel, c.isChannel ? c.title : c.key); }
+static void renderChats();
+// Saved-chats choices for the open chat (v3.1.30): keep it off the card, or delete its history.
+static void savedChatMenu() {
+  Conv *c = R() ? R()->conv(curConv) : nullptr;
+  if (!c) return;
+  std::string key = chatKeyOf(*c), name = displayName(c->title);
+  bool off = M->isUnsaved(key);
+  std::string text = !M->cfg.chatsToSd ? "Saving chats to the memory card is switched off for the whole panel (settings page), so nothing is being saved."
+                     : off             ? "New messages in this chat are NOT being saved to the memory card."
+                                       : "Messages in this chat are saved to the memory card, so they are still here after a restart.";
+  text += "\n\nSaved chats are plain text, not encrypted: anyone who has the card can read them. The settings page's Messages view asks for a PIN.";
+  modal("Saved history: " + name, text, off ? "Save this chat again" : "Don't save this chat", [key, off, name]() {
+    M->setUnsaved(key, !off);
+    P->saveSettings();
+    radioToast(true, off ? name + " will be saved to the card again" : name + ": new messages won't be saved to the card");
+    dirty[SEC_CHATS] = true;
+  }, false, "Close");
+  modalExtra("Delete its history", [key, name]() {
+    modal("Delete the saved history of " + name + "?", "Its messages are removed from the memory card and from this screen. This can't be undone. "
+          "The chat itself, and the channel or contact on your radio, stay.", "Delete history", [key, name]() {
+      P->clearSavedChats(key);
+      if (Conv *cc = R() ? R()->conv(curConv) : nullptr)
+        if (chatKeyOf(*cc) == key) cc->msgs.clear();
+      radioToast(true, "Saved history of " + name + " deleted");
+      dirty[SEC_CHATS] = true;
+    }, true);
+  });
+}
 struct ConvRow {
   lv_obj_t *box, *av, *title, *last, *badge, *time;
 };
@@ -430,6 +591,7 @@ struct MsgRow {
 // chat cost ~0.6 s to lay out on every update and enough PSRAM to crash a panel that was short (v3.1.24).
 static const size_t CHAT_SHOW = 40;
 static size_t chatFirst = 0;  // index in the conversation of the first message shown
+static bool chatJump = false;  // the chat pane was just built (start, or a theme change): show its newest message
 static std::vector<MsgRow> msgRows;
 static const char *QUICK[] = {"73!", "Copy that", "Anyone on?", "Hearing you loud and clear", "On my way", "Thanks!", "Checking in from my desk"};
 
@@ -456,12 +618,13 @@ static void openComposeWith(const std::string &initial) {
       }
   }
   std::string id = curConv;
-  prompt((c->isChannel ? "Message to " : "Private message to ") + c->title,
-         c->isChannel ? "Everyone on this channel can read it. Max 140 characters." : "Only " + c->title + " can read it. Max 140 characters.", initial,
-         140, LV_SYMBOL_UPLOAD " Send", [id](const std::string &t) {
+  prompt((c->isChannel ? "Message to " : "Private message to ") + displayName(c->title),
+         c->isChannel ? "Everyone on this channel can read it. Room for 140 letters; an emoji takes 4 or more."
+                      : "Only " + displayName(c->title) + " can read it. Room for 140 letters; an emoji takes 4 or more.",
+         initial, 140, LV_SYMBOL_UPLOAD " Send", [id](const std::string &t) {
            sendTo(id, t);
            return true;
-         }, chips);
+         }, chips, true);
 }
 static void openCompose(lv_event_t *) { openComposeWith(""); }
 
@@ -488,8 +651,12 @@ static void buildChats(lv_obj_t *s) {
   oneLine(paneTitle);
   paneSub = mkLabel(pane, F12, C_DIM, "");
   lv_obj_set_pos(paneSub, 14, 32);
-  lv_obj_set_width(paneSub, CW - 250 - 180);
+  lv_obj_set_width(paneSub, CW - 250 - 180 - 50);
   oneLine(paneSub);
+  // Saved history of this chat: keep it off the card, or delete it (amber = not being saved)
+  saveBtn = mkBtn(pane, LV_SYMBOL_SD_CARD, [](lv_event_t *) { savedChatMenu(); }, nullptr, C_BTN, C_TEXT, F16);
+  lv_obj_set_size(saveBtn, 42, 36);
+  lv_obj_align(saveBtn, LV_ALIGN_TOP_RIGHT, -58 - 110 - 8, 8);
   // Mute a channel: no alerts or sounds from it (the same list as the Chatter screen's Mute)
   muteBtn = mkBtn(pane, LV_SYMBOL_BELL "  Mute", [](lv_event_t *) {
     Conv *c = R() ? R()->conv(curConv) : nullptr;
@@ -511,6 +678,7 @@ static void buildChats(lv_obj_t *s) {
   lv_obj_set_size(hq, 40, 36);
   lv_obj_align(hq, LV_ALIGN_TOP_RIGHT, -10, 8);
   msgList = mkBox(pane, C_BG);
+  chatJump = true;
   lv_obj_set_pos(msgList, 0, 52);
   lv_obj_set_size(msgList, CW - 250, CH - 52 - 96);
   lv_obj_add_flag(msgList, LV_OBJ_FLAG_SCROLLABLE);
@@ -650,7 +818,7 @@ static void showHeard(size_t idx) {
   for (auto &h : m.heard) {
     std::string name = hopName(h.hop);
     char line[200];
-    snprintf(line, sizeof line, "%s  (%s)\n    %.1f dB SNR, %d dBm, %d %s\n", name.empty() ? "Unknown repeater" : name.c_str(), h.hop.c_str(), h.snr,
+    snprintf(line, sizeof line, "%s  (%s)\n    %.1f dB SNR, %d dBm, %d %s\n", name.empty() ? "Unknown repeater" : displayName(name).c_str(), h.hop.c_str(), h.snr,
              h.rssi, h.hops, h.hops == 1 ? "hop" : "hops");
     text += line;
   }
@@ -1236,7 +1404,7 @@ static void renderChats() {
       lv_label_set_text(lv_obj_get_child(w.av, 0), c.title.size() > 1 && c.title[0] == '#' ? "#" : LV_SYMBOL_WIFI);
     }
     bool cmuted = c.isChannel && M->isMuted(c.title);
-    lv_label_set_text(w.title, cmuted ? (LV_SYMBOL_MUTE "  " + c.title).c_str() : c.title.c_str());
+    lv_label_set_text(w.title, ((cmuted ? LV_SYMBOL_MUTE "  " : "") + displayName(c.title)).c_str());
     lv_obj_set_style_text_color(w.title, lv_color_hex(cmuted ? C_DIM : C_TEXT), 0);
     lv_obj_set_style_bg_color(w.badge, lv_color_hex(cmuted ? C_DIM2 : C_ACC), 0);
     std::string last = c.msgs.empty() ? (c.isChannel ? "Group channel" : "Private chat")
@@ -1258,7 +1426,7 @@ static void renderChats() {
   bool rowsChanged = false;
   if (c) {
     c->unread = 0;
-    lv_label_set_text(paneTitle, c->title.c_str());
+    lv_label_set_text(paneTitle, displayName(c->title).c_str());
     if (c->isChannel) {
       RChannel *ch = r->channelByIdx(c->chIdx);
       bool cm = M->isMuted(c->title);
@@ -1288,7 +1456,7 @@ static void renderChats() {
       lv_obj_set_style_bg_color(w.box, lv_color_hex(msg.mine ? T.chipOn : C_PANEL), 0);
       lv_obj_set_style_border_color(w.box, lv_color_hex(msg.mine ? T.fresh : C_LINE), 0);
       lv_obj_align(w.box, msg.mine ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT, 0, 0);
-      lv_label_set_text(w.who, msg.mine ? "You" : (msg.who.empty() ? "?" : msg.who.c_str()));
+      lv_label_set_text(w.who, msg.mine ? "You" : (msg.who.empty() ? "?" : displayName(msg.who).c_str()));
       lv_obj_set_style_text_color(w.who, lv_color_hex(msg.mine ? C_DIM : avatarColor(msg.who)), 0);
       lv_label_set_text(w.text, st::displayText(msg.text).c_str());
       std::string meta = ago(msg.ts);
@@ -1324,13 +1492,19 @@ static void renderChats() {
   hide(composeBtn, !c);
   hide(quickRow, !c);
   hide(muteBtn, !c || !c->isChannel);
+  hide(saveBtn, !c);
+  if (c) {
+    bool off = !M->cfg.chatsToSd || M->isUnsaved(chatKeyOf(*c));
+    setBtnColors(saveBtn, off ? 0xFFB547 : C_BTN, off ? 0x0A0E13 : C_TEXT);
+  }
   // Jump to the newest message only when the chat was switched or a message came in or went out, not on
   // every refresh: before 3.1.26 reading back through a chat was pulled to the bottom again and again.
   static std::string lastConv;
   static uint64_t lastNewest = 0;
   uint64_t newest = c && !c->msgs.empty() ? (uint64_t)c->msgs.back().ts ^ ((uint64_t)c->msgs.size() << 48) ^ std::hash<std::string>{}(c->msgs.back().text) : 0;
   if (rowsChanged) lv_obj_update_layout(msgList);
-  if (lastConv != curConv || newest != lastNewest) {
+  if (lastConv != curConv || newest != lastNewest || chatJump) {
+    chatJump = false;
     lastConv = curConv;
     lastNewest = newest;
     lv_obj_scroll_to_y(msgList, LV_COORD_MAX, LV_ANIM_OFF);
@@ -1581,7 +1755,7 @@ static void renderDetail() {
   lv_obj_set_size(head, lv_pct(100), 64);
   lv_obj_t *av = mkAvatar(head, 60);
   setAvatar(av, c->name, c->type);
-  lv_obj_t *nm = mkLabel(head, F24, C_TEXT, c->name.c_str());
+  lv_obj_t *nm = mkLabel(head, F24, C_TEXT, displayName(c->name, c->key).c_str());
   lv_obj_set_pos(nm, 72, 4);
   lv_obj_set_width(nm, CW - 330 - 24 - 72);
   oneLine(nm);
@@ -1738,7 +1912,7 @@ static void renderDetail() {
     else {
       std::vector<std::string> backTravel(pd.back.rbegin(), pd.back.rend());  // in the order the answer travelled
       wrapLabel(pc, F14, C_TEXT, "There: " + hopsText(pd.out) + "\nBack: " + hopsText(backTravel));
-      char b[96];
+      char b[128];
       snprintf(b, sizeof b, "Found in %ds. Messages keep using the saved route; Forget route makes your radio learn a new one.",
                (int)std::max<int64_t>(1, (P->nowMs() - pd.started) / 1000));
       wrapLabel(pc, F12, C_DIM2, b);
@@ -1774,7 +1948,7 @@ static void renderPeople() {
     PRow &w = pRow(i);
     pKeys.push_back(c.key);
     setAvatar(w.av, c.name, c.type);
-    lv_label_set_text(w.name, c.name.c_str());
+    lv_label_set_text(w.name, displayName(c.name, c.key).c_str());
     std::string sub = std::string(typeName(c.type)) + "  |  " + agoLong(c.lastAdvert) + "  |  " +
                       (c.pathLen < 0 ? "no route" : c.pathLen == 0 ? "direct" : std::to_string(c.pathLen) + " hops");
     lv_label_set_text(w.sub, sub.c_str());
@@ -1841,7 +2015,7 @@ static void renderChannelSide() {
       dirty[SEC_CHANNELS] = true;
     }, nullptr, C_BTN, C_TEXT, F14);
     lv_obj_set_height(back, 36);
-    mkLabel(chSide, F24, C_TEXT, ch->name.c_str());
+    mkLabel(chSide, F24, C_TEXT, displayName(ch->name).c_str());
     wrapLabel(chSide, F14, C_DIM, std::string(kindName(ch->kind)) + " channel  |  slot " + std::to_string(ch->idx) + "\n" + kindHelp(ch->kind));
     if (ch->kind == CK_PRIVATE) {
       lv_obj_t *qr = lv_qrcode_create(chSide);
@@ -1977,7 +2151,7 @@ static void renderChannels() {
       lv_obj_remove_flag(av, LV_OBJ_FLAG_CLICKABLE);
       lv_obj_set_style_bg_color(av, lv_color_hex(ch.kind == CK_PRIVATE ? 0xB78CFF : gcol(G_CHANNEL)), 0);
       lv_label_set_text(lv_obj_get_child(av, 0), ch.kind == CK_PUBLIC ? LV_SYMBOL_WIFI : ch.kind == CK_HASHTAG ? "#" : LV_SYMBOL_EYE_CLOSE);
-      lv_obj_t *nm = mkLabel(b, F16, C_TEXT, ch.name.c_str());
+      lv_obj_t *nm = mkLabel(b, F16, C_TEXT, displayName(ch.name).c_str());
       lv_obj_set_pos(nm, 58, 10);
       lv_obj_set_width(nm, 250);
       oneLine(nm);
@@ -2063,7 +2237,7 @@ static void renderMyRadio() {
   lv_obj_set_size(head, lv_pct(100), 60);
   lv_obj_t *av = mkAvatar(head, 56);
   setAvatar(av, r->selfName, CT_CHAT);
-  lv_obj_t *nm = mkLabel(head, F24, C_TEXT, r->selfName.empty() ? "(no name)" : r->selfName.c_str());
+  lv_obj_t *nm = mkLabel(head, F24, C_TEXT, r->selfName.empty() ? "(no name)" : displayName(r->selfName).c_str());
   lv_obj_set_pos(nm, 68, 2);
   lv_obj_set_width(nm, W2 - 28 - 68);
   oneLine(nm);
@@ -2216,6 +2390,38 @@ static void renderMyRadio() {
     }
   }
 
+  // saved chats: what is kept on the card, the Messages page PIN, delete everything (v3.1.30)
+  {
+    lv_obj_t *sc = mkCard(myRoot, CW - 20);
+    cardHeader(sc, "Saved chats");
+    int offN = 0;
+    for (char ch : M->cfg.unsavedChats) offN += ch == ',';
+    if (!M->cfg.unsavedChats.empty()) offN++;
+    wrapLabel(sc, F14, C_TEXT, !M->cfg.chatsToSd ? "Off: chats are not saved to the memory card (change it on the settings page)."
+                               : offN            ? "On, except " + std::to_string(offN) + (offN == 1 ? " chat" : " chats") + " you chose not to save."
+                                                 : "On: your chats are saved to the memory card.");
+    wrapLabel(sc, F12, C_DIM, "Saved chats are plain text on the card, not encrypted, private channels and direct messages included. Anyone who has the "
+                              "card can read them. To keep one chat off the card, or delete its history, open the chat and tap the card button at the top.");
+    wrapLabel(sc, F12, C_DIM, "The settings page's Messages view asks for a PIN, so other people on your Wi-Fi can't read your chats.");
+    lv_obj_t *sr = mkRow(sc);
+    lv_obj_t *pb = mkBtn(sr, "Show PIN", [](lv_event_t *) {
+      help("Messages page PIN", std::to_string(P->webPin()) + "\n\nType this on the settings page when it asks, to open Messages. "
+           "A browser that has entered it stays unlocked until the panel restarts.");
+    }, nullptr, C_BTN, C_TEXT, F14);
+    lv_obj_set_size(pb, 130, 42);
+    lv_obj_t *db = mkBtn(sr, "Delete all saved chats", [](lv_event_t *) {
+      modal("Delete all saved chats?", "Every saved message is removed from the memory card and from this screen, for every chat. "
+            "This can't be undone. Your channels and contacts stay on your radio.", "Delete everything", []() {
+        P->clearSavedChats("");
+        if (Companion *rr = R())
+          for (auto &c : rr->convs) c.msgs.clear();
+        radioToast(true, "All saved chats deleted");
+        dirty[SEC_CHATS] = true;
+      }, true);
+    }, nullptr, C_BTN, 0xE5484D, F14);
+    lv_obj_set_size(db, 230, 42);
+  }
+
   // location + auto add
   lv_obj_t *lc = mkCard(myRoot, W2);
   cardHeader(lc, "Location and contacts");
@@ -2324,7 +2530,7 @@ static void wizRender() {
   setBtnText(wizNext, wizStep == WIZ_STEPS - 1 ? "Finish  " LV_SYMBOL_OK : "Next  " LV_SYMBOL_RIGHT);
   switch (wizStep) {
     case 0:
-      mkLabel(wizBody, &lv_font_montserrat_28, C_TEXT, "Your radio is connected!");
+      mkLabel(wizBody, F28, C_TEXT, "Your radio is connected!");
       wrapLabel(wizBody, F18, C_DIM, "MESHtop is talking to " + (r->devName.empty() ? std::string("your radio") : r->devName) +
                                          ". Let's get you on the mesh in four quick steps: your name, your region, location, and channels.");
       wrapLabel(wizBody, F14, C_DIM2, "You can change all of this later under MESH > MY RADIO.");
@@ -2332,7 +2538,7 @@ static void wizRender() {
     case 1: {
       mkLabel(wizBody, F24, C_TEXT, "1.  Your name on the mesh");
       wrapLabel(wizBody, F16, C_DIM, "This is what other people see next to your messages.");
-      mkLabel(wizBody, &lv_font_montserrat_28, C_ACC, r->selfName.empty() ? "(no name yet)" : r->selfName.c_str());
+      mkLabel(wizBody, F28, C_ACC, r->selfName.empty() ? "(no name yet)" : displayName(r->selfName).c_str());
       lv_obj_t *b = mkBtn(wizBody, LV_SYMBOL_EDIT "  Change name", [](lv_event_t *) {
         prompt("Your name on the mesh", "Keep it short, like DudeTested or KD9XYZ Desk.", R()->selfName, 31, "Save", [](const std::string &t) {
           if (t.empty()) return false;
@@ -2677,6 +2883,21 @@ void chatterJoin(const std::string &name) {
   if (!r || chatterJoinState(name) != 0) return;
   if (chatterIsPublic(name)) r->addPublicChannel();
   else r->addHashtagChannel(name);
+}
+std::string promptTextForTest() { return lv_textarea_get_text(promptTa); }
+int promptKeysForTest() {  // 0 = letters and numbers, 1..4 = that emoji page
+  lv_keyboard_mode_t m = lv_keyboard_get_mode(promptKb);
+  return m >= LV_KEYBOARD_MODE_USER_1 && m <= LV_KEYBOARD_MODE_USER_4 ? (int)m - (int)LV_KEYBOARD_MODE_USER_1 + 1 : 0;
+}
+int emojiKeysWithoutPictureForTest() {
+  int n = 0;
+  for (auto &page : EMOJI_PAGES)
+    for (uint32_t v : page)
+      if (!emojiInfo(v & 0x7FFFFFFFu, 18, nullptr, nullptr, nullptr) || !emojiInfo(v & 0x7FFFFFFFu, 14, nullptr, nullptr, nullptr)) n++;
+  return n;
+}
+void closeModalForTest() {
+  if (modalBack) hide(modalBack, true);
 }
 int chatterJoinStateForTest(const std::string &name) { return chatterJoinState(name); }
 void peopleSearch(const std::string &text) {

@@ -60,6 +60,7 @@ static String select(const char *name, const char *label, const std::string &v, 
 static const std::vector<std::pair<const char *, const char *>> KNOWN_SERVERS = {
     {"https://corescope.chicagolandmesh.org", "Chicagoland Mesh (Chicago, IL)"},
     {"https://analyzer.cascadiamesh.org", "CascadiaMesh (Pacific Northwest: Portland, Eugene)"},
+    {"https://analyzer.mc.flmesh.us", "Florida Mesh (Florida)"},
     {"https://corescope.mspmesh.org", "MSP Mesh (Minneapolis-St. Paul, MN)"},
     {"https://analyzer.meshcore.cz", "MeshCore CZ (Czech Republic)"},
     {"https://core.eastmesh.au", "EastMesh (East Coast Australia)"},
@@ -96,14 +97,72 @@ static const char *CSS =
     ".row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #1C2633}.row button{margin:0;padding:6px 10px}"
     "a{color:#39D0FF}footer{color:#7D8A9A;font-size:13px;margin:30px 0}</style>";
 
+// ---- the Messages page is behind a PIN (v3.1.30)
+// Saved chats include private channels and direct messages, and anyone on the same Wi-Fi can open this page.
+// The PIN is shown on the panel (MESH > My radio > Saved chats). A browser that entered it gets a cookie
+// that lasts until the panel restarts. Five wrong tries lock the page for five minutes.
+static char unlockToken[20] = "";
+static int pinFails = 0;
+static uint32_t pinLockedAt = 0;
+static bool messagesUnlocked() {
+  if (!unlockToken[0]) return false;
+  String c = server.header("Cookie");
+  return c.indexOf(String("mtmsg=") + unlockToken) >= 0;
+}
+static bool pinLocked() {
+  if (pinFails < 5) return false;
+  if (millis() - pinLockedAt > 5 * 60 * 1000UL) {
+    pinFails = 0;
+    return false;
+  }
+  return true;
+}
+static void sendPinPage(const char *note) {
+  String h = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>MESHtop messages</title>";
+  h += CSS;
+  h += "<main><h1><span>MESH</span>top messages</h1>";
+  h += "<p class=h>Saved chats can include private channels and direct messages, so this page asks for a PIN. "
+       "It is shown on the panel: <b>MESH &gt; My radio &gt; Saved chats &gt; Show PIN</b>.</p>";
+  if (note && *note) h += String("<p style='color:#FFB547'>") + note + "</p>";
+  if (!pinLocked())
+    h += "<form method=post action=/unlock><label>PIN<input name=pin inputmode=numeric autocomplete=off maxlength=6 autofocus></label>"
+         "<button type=submit>Open messages</button></form>";
+  h += "<p><a href=/>Settings</a></p></main>";
+  server.send(200, "text/html", h);
+}
+static void handleUnlock() {
+  if (pinLocked()) {
+    sendPinPage("Too many wrong tries. Wait five minutes.");
+    return;
+  }
+  store::DeviceCfg c = store::snapshot();
+  String pin = server.arg("pin");
+  pin.trim();
+  if (c.s.webPin >= 100000 && pin == String(c.s.webPin)) {
+    pinFails = 0;
+    if (!unlockToken[0]) snprintf(unlockToken, sizeof unlockToken, "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    server.sendHeader("Set-Cookie", String("mtmsg=") + unlockToken + "; Path=/; HttpOnly; SameSite=Strict");
+    server.sendHeader("Location", "/messages");
+    server.send(303);
+    return;
+  }
+  if (++pinFails >= 5) pinLockedAt = millis();
+  Serial.printf("[web] wrong Messages PIN (%d of 5)\n", pinFails);
+  sendPinPage(pinLocked() ? "Too many wrong tries. Wait five minutes." : "That PIN isn't right.");
+}
+
 // Your radio's chats as saved on the SD card, newest conversation first (read-only).
 static void handleMessages() {
+  if (!messagesUnlocked()) {
+    sendPinPage(pinLocked() ? "Too many wrong tries. Wait five minutes." : "");
+    return;
+  }
   String h = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><meta http-equiv=refresh content=30>"
              "<title>MESHtop messages</title>";
   h += CSS;
   h += "<style>.m{padding:8px 10px;margin:6px 0;border-radius:10px;background:#111922}.m.me{background:#0F2A36;margin-left:40px}"
        ".m .w{color:#39D0FF;font-size:13px}.m .t{color:#7D8A9A;font-size:12px;float:right}.m .x{white-space:pre-wrap;word-wrap:break-word;margin-top:2px}</style>";
-  h += "<main><h1><span>MESH</span>top messages</h1><p class=h>Saved on the panel's memory card. Refreshes every 30 seconds. <a href=/>Settings</a></p>";
+  h += "<main><h1><span>MESH</span>top messages</h1><p class=h>Saved on the panel's memory card, as plain text (not encrypted). Refreshes every 30 seconds. <a href=/>Settings</a></p>";
   struct Conv {
     std::string title;
     bool isChannel = true;
@@ -193,6 +252,8 @@ static void handleRoot() {
   h += check("phone", "Leave messages for my phone", s.phoneMode);
   h += "<p class=h>Messages stay waiting on your radio, so the MeshCore phone app still gets them. MESHtop shows channel messages from what your radio hears; direct messages only reach the phone app. Messages you send from MESHtop never appear in the phone app.</p>";
   h += "<h2>DISPLAY</h2>";
+  h += check("nemoji", "Show emoji in names", s.nameEmoji);
+  h += "<p class=h>Names of nodes, people and channels are shown with their emoji. Untick this for plain names. Emoji in messages are always shown.</p>";
   h += numF("bright", "Brightness (%)", c.brightness, 10, 100);
   h += numF("ambient", "Go back to the map when untouched for (minutes, 0 = never)", s.idleMin, 0, 240);
   h += select("dim", "Dim the screen when untouched", s.dimMode, {{"auto", "At night (sunset to sunrise)"}, {"always", "Always"}, {"off", "Never"}});
@@ -268,6 +329,7 @@ static void handleSave() {
   s.radioName = arg("rname");
   s.radioPin = argInt("rpin", s.radioPin, 0, 999999);
   s.chatsToSd = server.hasArg("chatsd");
+  s.nameEmoji = server.hasArg("nemoji");
   s.phoneMode = server.hasArg("phone");
   net::Event *e = new net::Event();
   e->type = net::EV_SETTINGS;
@@ -302,6 +364,11 @@ void begin() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);
   server.on("/messages", HTTP_GET, handleMessages);
+  server.on("/unlock", HTTP_POST, handleUnlock);
+  {
+    static const char *HEADERS[] = {"Cookie"};
+    server.collectHeaders(HEADERS, 1);
+  }
   server.on("/rm", HTTP_POST, handleRemove);
   server.on("/wifireset", HTTP_POST, handleWifiReset);
   server.on("/radioforget", HTTP_POST, [] {

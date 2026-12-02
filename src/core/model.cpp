@@ -594,6 +594,24 @@ void Model::setMuted(const std::string &channel, bool muted) {
   cfg.mutedChannels = out;
 }
 
+std::string Model::chatKey(bool isChannel, const std::string &nameOrKey) {
+  return isChannel ? "c:" + lower(nameOrKey) : "d:" + lower(nameOrKey.substr(0, 12));
+}
+bool Model::isUnsaved(const std::string &key) const {
+  if (key.empty() || cfg.unsavedChats.empty()) return false;
+  for (auto &m : splitList(cfg.unsavedChats))
+    if (m == key) return true;
+  return false;
+}
+void Model::setUnsaved(const std::string &key, bool unsaved) {
+  if (key.size() < 3) return;
+  std::string out;
+  for (auto &m : splitList(cfg.unsavedChats))
+    if (m != key) out += (out.empty() ? "" : ", ") + m;
+  if (unsaved) out += (out.empty() ? "" : ", ") + key;
+  cfg.unsavedChats = out;
+}
+
 void Model::checkKeywords(const PacketIn &p) {
   if (isMuted(p.channel)) return;
   auto kws = splitList(cfg.keywords);

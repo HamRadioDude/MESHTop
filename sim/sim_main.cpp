@@ -15,6 +15,7 @@
 #include "app/platform.h"
 #include "core/companion.h"
 #include "core/chatlog.h"
+#include "core/textfix.h"
 #include "core/sha256.h"
 #include "core/model.h"
 #include <deque>
@@ -35,7 +36,11 @@ static int desktopMain(int argc, char **argv);
 static void desktopConfig(int argc, char **argv);  // reads meshtop-desktop.txt and the command line
 #endif
 
-alignas(64) static uint16_t fb[800 * 480];
+#ifndef MESHTOP_W
+#define MESHTOP_W 800
+#define MESHTOP_H 480
+#endif
+alignas(64) static uint16_t fb[MESHTOP_W * MESHTOP_H];
 static void flush(lv_display_t *d, const lv_area_t *, uint8_t *) { lv_display_flush_ready(d); }
 
 static const int TOP = 40;
@@ -312,6 +317,10 @@ class SimPlatform : public st::Platform {
   st::Companion *radio() override { return &::radio; }
   bool radioEnabled() override { return radioOn; }
   void radioEnable(bool on) override { radioOn = on; }
+#if MESHTOP_W > 800
+  std::string chipNote() override { return "Wi-Fi chip firmware is too old for Bluetooth"; }
+#endif
+  int webPin() override { return 482913; }
   void wifiScan() override {
     ui::wifiScanResult({{"HomeNet", -52, true}, {"HomeNet-5G", -58, true}, {"NETGEAR42", -71, true}, {"xfinitywifi", -78, false}, {"Neighbor Guest", -84, true}});
   }
@@ -361,7 +370,7 @@ static void shot(const char *name) {
   lv_refr_now(nullptr);
   std::string path = std::string("sim/out/") + name + ".rgb565";
   FILE *f = fopen(path.c_str(), "wb");
-  fwrite(fb, 2, 800 * 480, f);
+  fwrite(fb, 2, MESHTOP_W * MESHTOP_H, f);
   fclose(f);
   printf("shot %s (backlight %d)\n", name, plat.backlight);
 }
@@ -431,7 +440,7 @@ int main(int argc, char **argv) {
 #endif
   lv_init();
   lv_tick_set_cb(simTick);
-  lv_display_t *disp = lv_display_create(800, 480);
+  lv_display_t *disp = lv_display_create(MESHTOP_W, MESHTOP_H);
   lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
   lv_display_set_buffers(disp, fb, nullptr, sizeof fb, LV_DISPLAY_RENDER_MODE_DIRECT);
   lv_display_set_flush_cb(disp, flush);
@@ -557,6 +566,11 @@ int main(int argc, char **argv) {
   radio.syncNow();
   run(10500);  // let the alert banner time out
   shot("15-mesh-chats");
+  tap(MESHTOP_W - 176 - 21, 40 + 8 + 18);  // the card button: this chat's saved history
+  run(300);
+  shot("15b-saved-chat-menu");
+  ui::closeModalForTest();
+  run(200);
   ui::showRadioSection("people");
   run(400);
   radio.requestStatus(radio.contacts[1].key);
@@ -583,6 +597,8 @@ int main(int argc, char **argv) {
   shot("19-mesh-myradio");
   scrollAt(440, 300, 760);
   shot("19b-mesh-myradio-settings");
+  scrollAt(440, 300, 120);
+  shot("19c-mesh-myradio-saved-chats");
   scrollAt(440, 300, -5000);
   radio.addHashtagChannel("#emcomm");
   run(600);
@@ -590,8 +606,8 @@ int main(int argc, char **argv) {
   ui::showRadioSection("wizard");
   run(400);
   shot("21-wizard-start");
-  tap(800 - 30 - 90, 480 - 16 - 26);
-  tap(800 - 30 - 90, 480 - 16 - 26);
+  tap(MESHTOP_W - 30 - 90, MESHTOP_H - 16 - 26);
+  tap(MESHTOP_W - 30 - 90, MESHTOP_H - 16 - 26);
   run(400);
   shot("22-wizard-region");
   ui::showRadioSection("chats");
@@ -1130,7 +1146,7 @@ int main(int argc, char **argv) {
     for (int y = 100; y < 380; y += 7) {
       int len = 0;
       for (int x = 300; x < 720; x++) {  // clear of the traffic panel and the buttons
-        uint16_t c = fb[y * 800 + x];
+        uint16_t c = fb[y * MESHTOP_W + x];
         if (((c >> 11) & 31) > 20 && ((c >> 5) & 63) > 40 && (c & 31) > 20) len++;  // the white lines (maybe toned down)
         else {
           if (len == 4) run4++;
@@ -1241,6 +1257,186 @@ int main(int argc, char **argv) {
   radio.setName("DudeTested Desk");
   run(500);
   check(radio.selfName == "DudeTested Desk", "rename");
+  {  // saved chats: the card on My radio, then the open chat's menu
+    model.setUnsaved(st::Model::chatKey(true, "#NWBurbs"), true);
+    model.setUnsaved(st::Model::chatKey(false, "A1B2C3D4E5F60718AABB"), true);
+    check(model.isUnsaved("c:#nwburbs") && model.isUnsaved("d:a1b2c3d4e5f6") && !model.isUnsaved("c:public"), "chats can be kept off the card, by channel name or contact key");
+    model.setUnsaved("c:#nwburbs", false);
+    check(!model.isUnsaved("c:#nwburbs") && model.isUnsaved("d:a1b2c3d4e5f6"), "...and saved again, one at a time");
+    st::ChatLine l;
+    l.isChannel = true;
+    l.chanName = "#NWBurbs";
+    st::ChatLine d;
+    d.isChannel = false;
+    d.dmKey = "a1b2c3d4e5f60718aabb";
+    check(st::chatLineIsOf(l, "c:#nwburbs") && !st::chatLineIsOf(l, "c:public") && st::chatLineIsOf(d, "d:a1b2c3d4e5f6") && !st::chatLineIsOf(d, "c:#nwburbs"),
+          "a saved line is matched to its chat when history is deleted");
+  }
+  {  // ---- colour emoji: the pictures, how LVGL finds them, how they are drawn, and the screens that show them
+    const char *THUMB = "\xF0\x9F\x91\x8D";
+    int w = 0, h = 0;
+    bool col = false;
+    check(ui::emojiInfo(0x1F44D, 16, &w, &h, &col) && col && h <= 18 && w <= 20, "emoji: thumbs up has a colour picture that fits a 16-pixel line");
+    check(ui::emojiInfo(0x1F44D, 12, &w, &h, &col) && col && h <= 15, "emoji: and a smaller one for 12 and 14 pixel text");
+    check(ui::emojiInfo(0x2714, 16, &w, &h, &col) && !col, "emoji: the heavy tick is one ink, drawn in the text colour");
+    check(!ui::emojiInfo(0x4E2D, 16, nullptr, nullptr, nullptr) && !ui::emojiInfo('A', 16, nullptr, nullptr, nullptr), "emoji: no picture for other characters");
+    lv_font_glyph_dsc_t g;
+    bool allFonts = true;
+    for (const lv_font_t *f : {&ui::font12, &ui::font14, &ui::font16, &ui::font18, &ui::font20, &ui::font24, &ui::font28})
+      allFonts = allFonts && lv_font_get_glyph_dsc(f, &g, 0x1F44D, 0) && g.format == LV_FONT_GLYPH_FORMAT_IMAGE && !g.is_placeholder &&
+                 g.ofs_y >= -(int)f->base_line && g.ofs_y + (int)g.box_h <= (int)(f->line_height - f->base_line) &&
+                 lv_font_get_glyph_dsc(f, &g, 'A', 0) && g.format != LV_FONT_GLYPH_FORMAT_IMAGE;
+    check(allFonts, "emoji: found through every text font, inside the text line; letters still come from the text font");
+    lv_point_t a, b;
+    lv_text_get_size(&a, THUMB, &ui::font16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&b, "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD\xEF\xB8\x8F\xE2\x80\x8D", &ui::font16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);  // + skin tone, selector, joiner
+    check(a.x > 10 && a.x == b.x && a.y == 18, "emoji: skin tones, selectors and joiners take no room and draw nothing");
+
+    // drawn for real: a label on a black box, read back from the screen
+    auto count = [&](int x0, int y0, int x1, int y1, int &yellow, int &red) {
+      yellow = red = 0;
+      for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+          uint16_t c = fb[y * MESHTOP_W + x];
+          int r = (c >> 11) << 3, gr = ((c >> 5) & 63) << 2, bl = (c & 31) << 3;
+          if (r > 180 && gr > 120 && bl < 110) yellow++;
+          if (r > 200 && gr < 60 && bl < 60) red++;
+        }
+    };
+    lv_obj_t *back = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(back);
+    lv_obj_set_pos(back, 20, 60);
+    lv_obj_set_size(back, 320, 60);
+    lv_obj_set_style_bg_color(back, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(back, LV_OPA_COVER, 0);
+    lv_obj_t *clip = lv_obj_create(back);
+    lv_obj_remove_style_all(clip);
+    lv_obj_set_pos(clip, 10, 10);
+    lv_obj_set_size(clip, 120, 30);
+    lv_obj_t *l = lv_label_create(clip);
+    lv_obj_set_style_text_font(l, &ui::font16, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(0xFF0000), 0);
+    lv_label_set_text(l, "A\xF0\x9F\x91\x8D\xE2\x9C\x94");  // A, thumbs up, heavy tick
+    lv_obj_set_pos(l, 4, 6);
+    lv_refr_now(nullptr);
+    int yel, red, yelOut, redOut;
+    lv_point_t wa;
+    lv_text_get_size(&wa, "A", &ui::font16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    int tickX = 20 + 10 + 4 + wa.x + a.x;  // where the tick starts on the screen
+    count(20, 60, 340, 120, yel, red);
+    int yelFull = yel;
+    count(tickX, 60, 340, 120, yelOut, redOut);
+    check(yelFull > 60 && yelOut == 0, "emoji: a colour picture is drawn inside a line of text");
+    check(redOut > 15, "emoji: a one-ink sign is drawn in the colour of the text");
+    // the thumbs up half way out of the box that clips it: the inside half is drawn, nothing outside
+    lv_obj_set_pos(l, 120 - wa.x - a.x / 2, 6);
+    lv_refr_now(nullptr);
+    count(20 + 10, 60, 20 + 10 + 120, 120, yel, red);
+    count(20 + 10 + 120, 60, 340, 120, yelOut, redOut);
+    check(yel > 15 && yel < yelFull && yelOut == 0 && redOut == 0, "emoji: a picture cut by the edge of its box is drawn only inside it");
+    lv_obj_delete(back);
+
+    // text clean-up: emoji kept, their modifiers dropped, other undrawable characters still dropped
+    check(st::displayText("On my way \xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD") == "On my way \xF0\x9F\x91\x8D" && st::displayText("\xE4\xB8\xAD ok \xE2\x9D\xA4\xEF\xB8\x8F") == "ok \xE2\x9D\xA4",
+          "emoji: kept in message text; skin tones and selectors dropped; characters without a picture still dropped");
+
+    // received on the radio: stored as sent, shown with the pictures (an emoji-only reply was an empty bubble before)
+    queueChannelMsg(0, "Ann Mobile: On my way \xF0\x9F\x91\x8D", 24, 1);
+    queueChannelMsg(0, "\xF0\x9F\xA6\x8A" "FoxNet: Great signal tonight \xF0\x9F\x94\xA5\xF0\x9F\x93\xA1 thanks \xF0\x9F\x99\x8F", 20, 2);
+    queueChannelMsg(0, "Bob Base: \xF0\x9F\x98\x82\xF0\x9F\x98\x82 that repeater is back \xE2\x9D\xA4\xEF\xB8\x8F", 18, 2);
+    queueChannelMsg(0, "Ann Mobile: \xF0\x9F\x91\x8D", 24, 1);
+    radio.syncNow();
+    run(4000);
+    st::Conv *pub = radio.conv("c:0");
+    check(pub && !pub->msgs.empty() && pub->msgs.back().text == THUMB && pub->msgs.back().who == "Ann Mobile", "emoji: a received message is stored exactly as it was sent");
+    {  // ...and a line saved to the card reads back the same, so chats saved before this version show their emoji too
+      st::ChatLine l, back;
+      l.isChannel = true;
+      l.chanName = l.title = "Public";
+      l.ts = simNow();
+      l.who = "\xF0\x9F\xA6\x8A" "FoxNet";
+      l.text = "thanks \xF0\x9F\x99\x8F \xE2\x9D\xA4\xEF\xB8\x8F";
+      check(st::chatLineDecode(st::chatLineEncode(l), back) && back.text == l.text && back.who == l.who, "emoji: a chat line saved to the card reads back with its emoji");
+    }
+    ui::showScreenByName("mesh");
+    ui::tourOpenChat("c:0");
+    run(11000);  // the alert banner times out
+    shot("40-emoji-chat");
+    st::emojiInNames() = false;
+    ui::namesChanged();
+    run(600);
+    check(st::displayName("\xE2\x9A\xBEWrigley Repeater\xF0\x9F\x90\xBB") == "Wrigley Repeater", "emoji in names: off leaves them out of names");
+    ui::showScreenByName("mesh");
+    ui::tourOpenChat("c:0");
+    run(600);
+    shot("41-emoji-chat-names-plain");
+    st::emojiInNames() = true;
+    ui::namesChanged();
+    check(st::displayName("\xE2\x9A\xBEWrigley Repeater\xF0\x9F\x90\xBB") == "\xE2\x9A\xBEWrigley Repeater\xF0\x9F\x90\xBB", "emoji in names: on shows them");
+    model.cfg.theme = "day";
+    ui::themeChanged();
+    ui::showScreenByName("mesh");
+    ui::tourOpenChat("c:0");
+    run(600);
+    shot("42-emoji-chat-day");
+    model.cfg.theme = "dark";
+    ui::themeChanged();
+    run(300);
+  }
+  {  // ---- emoji keyboard: the pages, the byte limit, backspace over an emoji, sending
+    const std::string THUMB = "\xF0\x9F\x91\x8D", HEART = "\xE2\x9D\xA4\xEF\xB8\x8F";
+    auto keyX = [](double unit) { return (int)(unit * MESHTOP_W / 10.0); };  // the emoji pages are ten units wide
+    auto keyY = [](int row) { return MESHTOP_H - 276 + row * 69 + 34; };     // four rows in the keyboard's 276 pixels
+    check(ui::emojiKeysWithoutPictureForTest() == 0, "emoji keys: every emoji on the keyboard has a picture at both sizes");
+    check(st::utf8Clip("aaa" + THUMB, 5) == "aaa" && st::utf8Clip("aaa" + THUMB, 7) == "aaa" + THUMB && st::utf8Clip(THUMB, 3).empty(),
+          "a message cut to length never ends in half an emoji");
+    ui::showScreenByName("mesh");
+    ui::tourOpenChat("c:0");
+    run(300);
+    ui::tourType("");  // opens the message box
+    run(300);
+    check(ui::promptKeysForTest() == 0, "message box opens on the letters");
+    shot("43-message-box");
+    tap(60, 176);  // the Emoji chip above the keyboard
+    run(300);
+    check(ui::promptKeysForTest() == 1, "emoji keys: the Emoji button shows the first emoji page");
+    shot("44-emoji-keys");
+    tap(keyX(0.5), keyY(2));  // third row, first key: thumbs up
+    check(ui::promptTextForTest() == THUMB, "emoji keys: a key puts its emoji into the message");
+    tap(keyX(3.5), keyY(3));  // bottom row: abc (2 wide), then the four page tabs: the second one
+    run(200);
+    check(ui::promptKeysForTest() == 2, "emoji keys: a tab changes the page");
+    tap(keyX(0.5), keyY(0));  // the red heart
+    check(ui::promptTextForTest() == THUMB + HEART, "emoji keys: the heart is sent with the mark phones need to show it in colour");
+    shot("45-emoji-keys-page-2");
+    tap(keyX(9), keyY(3));  // backspace
+    check(ui::promptTextForTest() == THUMB, "emoji keys: one backspace removes an emoji together with its hidden mark");
+    tap(keyX(1), keyY(3));  // abc
+    run(200);
+    check(ui::promptKeysForTest() == 0, "emoji keys: abc leads back to the letters");
+    // room for 140 bytes: 136 letters leave room for exactly one more emoji
+    ui::tourType(std::string(136, 'a'));
+    tap(60, 176);
+    run(200);
+    check(ui::promptKeysForTest() == 2, "emoji keys: the page used last comes back");
+    tap(keyX(2.5), keyY(3));  // first tab
+    run(200);
+    tap(keyX(0.5), keyY(2));
+    tap(keyX(0.5), keyY(2));  // this one doesn't fit any more
+    std::string full = std::string(136, 'a') + THUMB;
+    check(ui::promptTextForTest() == full, "message box: the limit counts bytes; an emoji that doesn't fit is not added");
+    ui::tourSend();
+    run(1500);
+    st::Conv *pub = radio.conv("c:0");
+    check(pub && !pub->msgs.empty() && pub->msgs.back().mine && pub->msgs.back().text == full, "a message with an emoji is sent as typed");
+    radio.sendText("c:0", std::string(148, 'b') + THUMB);  // 152 bytes, the radio takes 150: the emoji goes whole
+    run(1500);
+    check(pub->msgs.back().text == std::string(148, 'b'), "a message longer than the radio takes is cut before the emoji, not through it");
+    ui::tourType(THUMB + " 73 " + HEART);
+    ui::tourSend();
+    run(1500);
+    shot("46-emoji-sent");
+  }
   printf("%s (%d failed)\n", fails ? "SELF-CHECK FAILED" : "SELF-CHECK OK", fails);
   return fails ? 1 : 0;
 }

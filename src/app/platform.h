@@ -55,6 +55,13 @@ class Platform {
   virtual std::string radioPin() { return "123456"; }
   virtual void setRadioPin(uint32_t) {}
   virtual std::string radioName() { return ""; }
+  // Panels with a separate Wi-Fi/Bluetooth chip (ESP32-P4 + ESP32-C6): a note when its firmware needs
+  // updating ("" = fine, or no such chip), and the update itself (downloads it, then restarts the panel).
+  virtual std::string chipNote() { return ""; }
+  virtual void chipUpdate() {}
+  // Saved chats (SD card): the PIN for the settings page's Messages view, and deleting history.
+  virtual int webPin() { return 0; }
+  virtual void clearSavedChats(const std::string &chatKey) {}  // "" = all of them
   virtual void wifiScan() {}
   virtual void wifiConnect(const std::string &, const std::string &) {}
   virtual void radioForget() {}                       // forget the paired radio, scan again

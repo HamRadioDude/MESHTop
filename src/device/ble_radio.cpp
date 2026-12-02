@@ -2,6 +2,10 @@
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <sdkconfig.h>
+#if CONFIG_IDF_TARGET_ESP32P4
+#include <esp32-hal-hosted.h>
+#endif
 #include <Preferences.h>
 #include <WiFi.h>
 
@@ -124,6 +128,27 @@ static void task(void *) {
     }
     wasOn = true;
     if (!inited) {
+#if CONFIG_IDF_TARGET_ESP32P4
+      // The P4 has no radio of its own: Bluetooth runs on the ESP32-C6 beside it (ESP-Hosted). Start that link.
+      // Wi-Fi brings the same link up at boot: let it go first (up to 8 s) so the two don't start it at once.
+      for (uint32_t t0 = millis(); !hostedIsInitialized() && millis() - t0 < 8000;) vTaskDelay(pdMS_TO_TICKS(100));
+      // A C6 whose firmware is too old to say its version (0.0.0) doesn't answer Bluetooth commands: the
+      // Bluetooth stack then retries for ever ("HCI wait for ack returned 19") and uses memory the Wi-Fi link
+      // needs (4.0.0-alpha3 crashed that way). Leave Bluetooth off until the C6 is updated (STATUS).
+      {
+        uint32_t a = 0, b = 0, c = 0;
+        if (hostedIsInitialized()) hostedGetSlaveVersion(&a, &b, &c);
+        if (!hostedIsInitialized() || (a == 0 && b == 0 && c == 0)) {
+          static bool said = false;
+          if (!said) Serial.println("[ble] the ESP32-C6's firmware is too old for Bluetooth (or the link isn't up): Bluetooth stays off. Update it from STATUS.");
+          said = true;
+          status(st::R_OFF, "Bluetooth needs the panel's Wi-Fi chip updated: see STATUS");
+          vTaskDelay(pdMS_TO_TICKS(5000));
+          continue;
+        }
+      }
+      Serial.printf("[ble] starting Bluetooth on the ESP32-C6: %s\n", hostedInitBLE() ? "ok" : "FAILED");
+#endif
       NimBLEDevice::init("MESHtop");
       NimBLEDevice::setMTU(512);
       NimBLEDevice::setSecurityAuth(true, true, true);  // bond, MITM (PIN), secure connections

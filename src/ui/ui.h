@@ -52,9 +52,14 @@ bool trafficPanelFolded();
 void showSetup(bool on, const char *ssid);
 void showWifiSetup();  // the on-screen Wi-Fi picker without the setup hotspot (STATUS > Wi-Fi)
 void themeChanged();
+void namesChanged();  // the "emoji in names" setting changed: every screen is built again
 void radioChanged();
 void radioResult(bool ok, const std::string &text);  // toast from the companion client
 void showRadioSection(const char *name);
+void closeModalForTest();  // simulator: close the MESH pop-up
+std::string promptTextForTest();       // simulator: what is in the message box
+int promptKeysForTest();               // simulator: 0 = letters, 1..4 = that emoji page of the keyboard
+int emojiKeysWithoutPictureForTest();  // simulator: emoji on the keyboard that the panel couldn't draw (must be 0)
 int chatterJoinStateForTest(const std::string &name);  // simulator checks
 void peopleSearch(const std::string &text);  // MESH > People: search by name or the start of an ID ("" clears)
 void radioOpenConvFor(const std::string &convId);  // simulator: open a radio conversation

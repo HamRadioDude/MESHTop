@@ -2,6 +2,93 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## 3.1.32, and 4.0.0-alpha8 for the ESP32-P4 panels (test builds)
+Emoji in colour, to read and to send.
+- **Emoji in messages are shown.** Until now they were left out: "On my way" with a thumbs up read "On my
+  way", and a reply that was only a thumbs up was an empty bubble. Now 1,414 emoji are drawn in colour on every
+  screen: MESH chats, CHATTER, FEED, alerts, the map and the lists. Chats saved before this update show theirs too.
+- **Emoji in names are shown** instead of being left out (3.1.29 dropped them to get rid of the boxes).
+  **Show emoji in names** on the settings page, under DISPLAY, switches back to plain names.
+- **Send emoji.** The message box has an **Emoji** button above the keyboard: four pages of thirty (faces and
+  hands; hearts and signs; radio, gear and places; weather, food and animals). **abc** goes back to the letters.
+- **The length limit counts what the radio counts.** It was 140 characters, but the mesh counts bytes and an
+  emoji is 4 or more. The message box now shows how much room is left and doesn't add an emoji that no longer
+  fits. A message that is too long is never cut through the middle of an emoji.
+- One backspace removes a whole emoji, including the hidden mark some of them carry.
+- **What looks different from a phone:** combined emoji show as their parts. A flag shows as its two letters,
+  a skin tone as the plain yellow version, a family as separate faces. Characters that are neither Latin
+  letters nor emoji are still left out.
+- The pictures are Google's Noto Color Emoji (SIL Open Font License 1.1, see `licenses/NotoColorEmoji-OFL.txt`),
+  scaled to two sizes and stored in 16 colours each by the new `tools/make_emoji.py`. They add 0.8 MB to the
+  firmware and are read straight from flash, so they take next to no memory.
+- **No more boxes on FEED's second line,** in alert text or on the watch chips of the Find screen (places the
+  3.1.29 clean-up had missed).
+- Fixed: after the day/night theme switched, an open chat jumped back to the oldest message shown.
+- Fixed: the "Found in N s" line under Find a route lost its last character or two.
+- For developers: 26 new simulator checks (88 in all), now also clean at the P4's 1024 x 600. Symo's Linux
+  build will need `src/ui/emoji_font.cpp` and `src/ui/emoji_data.c` added to its file list.
+
+## 3.1.31, and 4.0.0-alpha7 for the ESP32-P4 panels (test builds)
+- **Florida Mesh added to the CoreScope server list** on the settings page (`https://analyzer.mc.flmesh.us`).
+  Checked: it answers the same way as the other servers, with 62 observers from Key West to Pensacola.
+
+## 3.1.30, and 4.0.0-alpha6 for the ESP32-P4 panels (test builds)
+Privacy for saved chats. Chats saved to the memory card are plain text, private channels and direct messages
+included, and until now anyone on the same Wi-Fi could read them on the settings page.
+- **The settings page's Messages view asks for a PIN.** The 6-digit PIN is made at first start and shown on
+  the panel: MESH > My radio > Saved chats > Show PIN. A browser that has entered it stays unlocked until the
+  panel restarts. Five wrong tries lock the page for five minutes.
+- **Keep one chat off the card.** Open the chat and tap the card button at the top: "Don't save this chat".
+  The button is amber while a chat isn't being saved. Works for channels and direct messages.
+- **Delete saved history** from the panel: one chat ("Delete its history" in the same menu) or everything
+  (MESH > My radio > Saved chats > Delete all saved chats). It is removed from the card and from the screen.
+- The Messages page and the panel now say plainly that saved chats are not encrypted.
+
+## 3.1.29, and 4.0.0-alpha5 for the ESP32-P4 panels (test builds)
+- **Names with emoji no longer show empty boxes.** Node, contact, channel and chat names now go through the
+  same clean-up as message text: characters the panel's font can't draw are dropped, and the spaces they leave
+  are tidied. A name made only of emoji shows the start of the node's ID instead of nothing. This changes only
+  what is shown: stored names, search and channel matching are untouched. Reported by Symo.
+
+## 4.0.0-alpha4 for the ESP32-P4 panels (test build)
+- From the first full log of a real panel: the ESP32-C6 came with firmware too old to report a version or
+  to do Bluetooth, and the panel crashed when the link to the C6 ran out of internal memory.
+- **STATUS has an "Update the Wi-Fi chip" button** when the C6's firmware is older than this build expects. It
+  downloads Espressif's matching firmware (checked against the certificate list, unlike the stock updater),
+  hands it to the C6 and restarts. The C6 keeps its old firmware unless the whole file arrives and passes its check.
+- Bluetooth stays off while the C6 can't do it, instead of retrying for ever ("HCI wait for ack returned 19").
+- The screen's drawing buffer moved to PSRAM, which gives the C6 link about 80 KB more internal memory.
+- The card is tried three times at start-up.
+- A long log line no longer holds up the screen (it took 344 ms).
+
+## 4.0.0-alpha3 for the ESP32-P4 panels (test build)
+- Confirmed on a real panel with alpha2: the screen, touch and Wi-Fi through the ESP32-C6 work.
+- Includes the Welcome screen fix from 3.1.28.
+
+## 3.1.28 (test build)
+- **Fixed the Welcome screen staying up after joining Wi-Fi.** On a new panel, picking your network from the
+  list on the screen connected fine but left the Welcome screen showing "Connected to ..." until a restart.
+  The panel now moves on by itself. (Joining through the phone hotspot page was not affected.)
+- No other change for the CrowPanel 7" (ESP32-S3). Under the hood, the screen size and the card's file system
+  are now build settings, for the ESP32-P4 panels.
+
+## 4.0.0-alpha2 for the ESP32-P4 panels (test build)
+- First result from a real panel (V1.1, chip before revision 3): alpha1 starts and shows a picture, with lines
+  and glitches across it.
+- Fixed the likely cause: what was drawn stayed partly in the CPU's cache, and the screen hardware reads the
+  frame buffer straight from memory. Each drawn strip is now pushed out of the cache.
+
+## 4.0.0-alpha1 for the ESP32-P4 panels (first test build, untested on hardware)
+- **New panel: Elecrow CrowPanel Advanced 7" with the ESP32-P4** (1024 x 600; the 9" and 10.1" share its wiring).
+  Hardware V1.1 and V1.2. Two files, for the two generations of the P4 chip (before revision 3, and 3 or later).
+- New for it: MIPI-DSI screen driver (EK79007), GT911 touch, backlight, the card on SDMMC, and Wi-Fi and Bluetooth
+  through the panel's ESP32-C6 (ESP-Hosted). Every start-up step is logged.
+- Screens are laid out for the bigger display: the screen size is now a build setting, and MAP, FEED, CHATTER,
+  MY NODES, MESH, STATUS and the set-up screen use the extra room. The map keeps up to 40 tiles in memory.
+- Known limits of this first build: cards must be FAT32 (no exFAT yet); no sound; nothing has run on a real
+  panel yet.
+- The ESP32-S3 panel's firmware is unchanged by this (3.1.27).
+
 ## Unreleased
 - **MESHtop on Linux and Raspberry Pi** (new build target, in `linux/`; see `linux/README.md`), contributed by
   Symo: the panel's own code in a desktop window, or full screen at boot on a Raspberry Pi with an HDMI or DSI

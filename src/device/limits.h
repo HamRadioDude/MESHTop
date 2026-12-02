@@ -10,7 +10,11 @@ namespace lim {
 
 // ---- PSRAM
 // Map tiles held in memory: 128 KB each. 16 is about 1.5 screens.
+#if defined(MESHTOP_W) && MESHTOP_W > 800
+constexpr size_t TILE_SLOTS = 40;  // 1024 x 600 shows up to 5 x 4 tiles, and the P4 panels have 32 MB of PSRAM
+#else
 constexpr size_t TILE_SLOTS = 16;
+#endif
 // When PSRAM free drops under this, the tile cache lets its least-used tiles go...
 constexpr size_t TILE_TRIM_BELOW = 800 * 1024;  // only tiles the map isn't showing: see trimTiles() in main.cpp
 // ...but always keeps this many (a screenful).

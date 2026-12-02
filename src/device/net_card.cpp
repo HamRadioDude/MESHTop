@@ -3,12 +3,13 @@
 // What the two halves share is declared in net_int.h.
 #include "net.h"
 #include "net_int.h"
+#include "core/chatlog.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <FS.h>
 #include <HTTPClient.h>
-#include <SD.h>
+#include "sdfs.h"
 #include <SPI.h>
 #include <NetworkClientSecure.h>
 #include <WebSocketsClient.h>
@@ -17,7 +18,9 @@
 #include <Preferences.h>
 #include <nvs.h>
 #include <esp_vfs_fat.h>
-#include <esp_phy_init.h>
+#if !CONFIG_IDF_TARGET_ESP32P4
+#include <esp_phy_init.h>  // the P4 has no radio of its own
+#endif
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
@@ -39,7 +42,9 @@ extern const uint8_t ca_bundle_end[] asm("_binary_data_x509_crt_bundle_end");
 namespace net {
 
 // ================================================================ SD card tile cache (offline maps)
+#if !CONFIG_IDF_TARGET_ESP32P4
 static SPIClass sdSpi(FSPI);
+#endif
 std::atomic<bool> sdOk{false};
 static uint32_t sdTiles = 0;
 // Where tiles live on the card, the same places WadaMesh reads (so one card serves both):
@@ -69,7 +74,7 @@ static void sdFree() {  // through ESP-IDF, which knows FAT32 and exFAT alike
   if (esp_vfs_fat_info("/sd", &total, &freeB) == ESP_OK) sdFreeBytes = freeB;
 }
 static void sdFindPacks() {
-  File maps = SD.open("/maps");
+  File maps = SDFS.open("/maps");
   if (!maps || !maps.isDirectory()) return;
   for (File d = maps.openNextFile(); d && packs.size() < 3; d = maps.openNextFile()) {
     if (!d.isDirectory()) continue;
@@ -77,8 +82,8 @@ static void sdFindPacks() {
     size_t slash = name.rfind('/');
     if (slash != std::string::npos) name = name.substr(slash + 1);
     std::string path = "/maps/" + name + "/" + name + ".pmtiles";
-    if (!SD.exists(path.c_str())) continue;
-    File *f = new File(SD.open(path.c_str(), FILE_READ));
+    if (!SDFS.exists(path.c_str())) continue;
+    File *f = new File(SDFS.open(path.c_str(), FILE_READ));
     if (!*f) {
       delete f;
       continue;
@@ -103,26 +108,46 @@ static void sdFindPacks() {
   }
 }
 void sdBegin() {
+#if CONFIG_IDF_TARGET_ESP32P4
+  // CrowPanel Advanced ESP32-P4: the card is on SDMMC slot 0, one data line (CLK 43, CMD 44, D0 39), as in
+  // Elecrow's lesson 8. The other three data pins of that slot are the touch and screen reset lines.
+  SDFS.setPins(43, 44, 39);
+  bool mounted = false;
+  for (int tries = 0; tries < 3 && !mounted; tries++) {  // right after power-up a card may not answer yet
+    if (tries) {
+      SDFS.end();
+      delay(400);
+    }
+    mounted = SDFS.begin("/sd", true /* 1-bit */, false, 20000, 8);  // 20 MHz; up to 8 open files: packs stay open
+  }
+  if (!mounted) {
+    Serial.println("[sd] no card, or it isn't FAT32");
+    std::lock_guard<std::mutex> g(sdInfoMtx);
+    sdInfo = "No card found. On this panel it needs to be FAT32.";
+    return;
+  }
+#else
   // CrowPanel Advance 7" microSD: SCK 5, MISO 4, MOSI 6, CS 0 (Elecrow lesson 4). On V1.3 and later the
   // card only works with the switches on the back set to TF card (S1 = 1, S0 = 1).
   if (!sdSpi.begin(5, 4, 6, 0)) return;
-  if (!SD.begin(0, sdSpi, 40000000, "/sd", 8)) {  // up to 8 open files: packs stay open
+  if (!SDFS.begin(0, sdSpi, 40000000, "/sd", 8)) {  // up to 8 open files: packs stay open
     sdSpi.end();
     Serial.println("[sd] no card, or it isn't FAT32 / exFAT, or the switches on the back aren't set to TF card");
     std::lock_guard<std::mutex> g(sdInfoMtx);
     sdInfo = "No card found. It needs to be FAT32 or exFAT, with the switches on the back set to TF card.";
     return;
   }
+#endif
   sdOk = true;
   sdOkPub = true;
-  hasMapsOsm = SD.exists("/maps/osm");
-  hasTilesDir = SD.exists("/tiles");
-  hasOldCache = SD.exists("/scopething/tiles/osm");
+  hasMapsOsm = SDFS.exists("/maps/osm");
+  hasTilesDir = SDFS.exists("/tiles");
+  hasOldCache = SDFS.exists("/scopething/tiles/osm");
   sdFindPacks();
   sdFree();
   sdSummary();
-  Serial.printf("[sd] card mounted (%s), %llu MB, %llu MB free; tile folders:%s%s%s\n", SD.cardType() == CARD_SDHC ? "SDHC/SDXC" : "SD",
-                SD.cardSize() / (1024 * 1024), sdFreeBytes / (1024 * 1024), hasMapsOsm ? " maps/osm" : "", hasTilesDir ? " tiles" : "",
+  Serial.printf("[sd] card mounted (%s), %llu MB, %llu MB free; tile folders:%s%s%s\n", SDFS.cardType() == CARD_SDHC ? "SDHC/SDXC" : "SD",
+                SDFS.cardSize() / (1024 * 1024), sdFreeBytes / (1024 * 1024), hasMapsOsm ? " maps/osm" : "", hasTilesDir ? " tiles" : "",
                 hasOldCache ? " scopething (old cache)" : "");
 }
 static std::string tilePath(const std::string &style, int z, int x, int y) {
@@ -132,7 +157,7 @@ static std::string tilePath(const std::string &style, int z, int x, int y) {
 }
 static bool sdRead(const std::string &path, std::vector<uint8_t> &out) {
   if (!sdOk) return false;
-  File f = SD.open(path.c_str(), FILE_READ);
+  File f = SDFS.open(path.c_str(), FILE_READ);
   if (!f) return false;
   size_t n = f.size();
   if (n == 0 || n > 400000) {
@@ -150,22 +175,22 @@ static void sdWrite(const std::string &path, const std::vector<uint8_t> &data) {
   for (size_t i = 1; i < path.size(); i++)
     if (path[i] == '/') {
       std::string d = path.substr(0, i);
-      if (!SD.exists(d.c_str())) SD.mkdir(d.c_str());
+      if (!SDFS.exists(d.c_str())) SDFS.mkdir(d.c_str());
     }
   // Write a temporary file and rename it once it's complete, so a restart or crash mid-write never leaves a
   // half-written tile behind under the real name (those can't be decoded).
   std::string tmp = path + ".part";
-  File f = SD.open(tmp.c_str(), FILE_WRITE);
+  File f = SDFS.open(tmp.c_str(), FILE_WRITE);
   if (!f) return;
   size_t wrote = f.write(data.data(), data.size());
   f.close();
   if (wrote != data.size()) {  // card full or a write error
-    SD.remove(tmp.c_str());
+    SDFS.remove(tmp.c_str());
     return;
   }
-  if (SD.exists(path.c_str())) SD.remove(path.c_str());  // FAT can't rename over a file
-  if (!SD.rename(tmp.c_str(), path.c_str())) {
-    SD.remove(tmp.c_str());
+  if (SDFS.exists(path.c_str())) SDFS.remove(path.c_str());  // FAT can't rename over a file
+  if (!SDFS.rename(tmp.c_str(), path.c_str())) {
+    SDFS.remove(tmp.c_str());
     return;
   }
   sdTiles++;
@@ -177,7 +202,7 @@ bool sdReady() { return sdOk; }
 bool sdReadTail(const std::string &path, size_t maxBytes, std::string &out) {
   out.clear();
   if (!sdOk) return false;
-  File f = SD.open(path.c_str(), FILE_READ);
+  File f = SDFS.open(path.c_str(), FILE_READ);
   if (!f) return false;
   size_t n = f.size(), from = n > maxBytes ? n - maxBytes : 0;
   if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < (n - from) + lim::READ_TAIL_SPARE) {  // no room: say so, don't crash
@@ -199,7 +224,7 @@ bool sdReadTail(const std::string &path, size_t maxBytes, std::string &out) {
 std::vector<std::string> sdListFiles(const std::string &dir) {
   std::vector<std::string> out;
   if (!sdOk) return out;
-  File d = SD.open(dir.c_str());
+  File d = SDFS.open(dir.c_str());
   if (!d || !d.isDirectory()) return out;
   for (File f = d.openNextFile(); f; f = d.openNextFile()) {
     if (!f.isDirectory()) out.push_back(f.name());
@@ -212,12 +237,70 @@ static void sdAppend(const std::string &path, const std::string &line) {
   for (size_t i = 1; i < path.size(); i++)
     if (path[i] == '/') {
       std::string d = path.substr(0, i);
-      if (!SD.exists(d.c_str())) SD.mkdir(d.c_str());
+      if (!SDFS.exists(d.c_str())) SDFS.mkdir(d.c_str());
     }
-  File f = SD.open(path.c_str(), FILE_APPEND);
+  File f = SDFS.open(path.c_str(), FILE_APPEND);
   if (!f) return;
   f.write((const uint8_t *)line.data(), line.size());
   f.close();
+}
+
+// Delete saved chats (v3.1.30). key "": every file in the folder goes. Otherwise each file is rewritten without
+// that chat's lines, through a temporary file so a power cut can't leave half a file.
+static void sdClearChats(const std::string &dir, const std::string &key) {
+  if (!sdOk) return;
+  int files = 0, lines = 0;
+  for (auto &name : sdListFiles(dir)) {
+    size_t sl = name.rfind('/');
+    std::string path = dir + "/" + (sl == std::string::npos ? name : name.substr(sl + 1));
+    if (path.size() > 5 && path.compare(path.size() - 5, 5, ".part") == 0) continue;
+    if (key.empty()) {
+      files += SDFS.remove(path.c_str()) ? 1 : 0;
+      continue;
+    }
+    File in = SDFS.open(path.c_str(), FILE_READ);
+    if (!in) continue;
+    std::string tmp = path + ".part";
+    SDFS.remove(tmp.c_str());
+    File out = SDFS.open(tmp.c_str(), FILE_WRITE);
+    if (!out) {
+      in.close();
+      continue;
+    }
+    int dropped = 0;
+    std::string line;
+    static char buf[1024];
+    auto flushLine = [&]() {
+      if (line.empty()) return;
+      st::ChatLine l;
+      if (st::chatLineDecode(line, l) && st::chatLineIsOf(l, key)) dropped++;
+      else {
+        out.write((const uint8_t *)line.data(), line.size());
+        out.write((const uint8_t *)"\n", 1);
+      }
+      line.clear();
+    };
+    for (int n; (n = in.read((uint8_t *)buf, sizeof buf)) > 0;) {
+      for (int i = 0; i < n; i++) {
+        if (buf[i] == '\n') flushLine();
+        else if (line.size() < 4000) line += buf[i];
+      }
+      vTaskDelay(1);
+    }
+    flushLine();
+    in.close();
+    out.close();
+    if (dropped) {
+      SDFS.remove(path.c_str());
+      SDFS.rename(tmp.c_str(), path.c_str());
+      files++;
+      lines += dropped;
+    } else {
+      SDFS.remove(tmp.c_str());
+    }
+  }
+  if (key.empty()) Serial.printf("[chats] all saved chats deleted from the card (%d files)\n", files);
+  else Serial.printf("[chats] one chat's history deleted from the card (%d messages)\n", lines);
 }
 
 // ================================================================ tiles
@@ -382,7 +465,7 @@ static bool finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, con
   e->ok = e->pix != nullptr;
   if (noMem) from = "memory low, later";  // asked for again in a minute
   if (!e->ok && damaged && fromSd && healPath && WiFi.status() == WL_CONNECTED) {
-    bool gone = SD.remove(healPath);
+    bool gone = SDFS.remove(healPath);
     Serial.printf("[tile] %s %d/%d/%d from %s: %u bytes won't decode (damaged copy), %s\n", r.style.c_str(), r.z, r.x, r.y, from,
                   (unsigned)png.size(), gone ? "deleted, downloading it again" : "couldn't delete it, downloading it again");
     delete e;
@@ -509,6 +592,11 @@ void cardTask(void *) {
     if (xQueueReceive(sdQ, &r, portMAX_DELAY) != pdTRUE) continue;
     if (r->type == RQ_APPEND) {
       sdAppend(r->a, r->b);
+      delete r;
+      continue;
+    }
+    if (r->type == RQ_CHAT_CLEAR) {
+      sdClearChats(r->a, r->b);
       delete r;
       continue;
     }

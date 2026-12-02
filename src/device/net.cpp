@@ -8,7 +8,7 @@
 #endif
 #include <FS.h>
 #include <HTTPClient.h>
-#include <SD.h>
+#include "sdfs.h"
 #include <SPI.h>
 #include <NetworkClientSecure.h>
 #include <WebSocketsClient.h>
@@ -17,7 +17,12 @@
 #include <Preferences.h>
 #include <nvs.h>
 #include <esp_vfs_fat.h>
-#include <esp_phy_init.h>
+#if !CONFIG_IDF_TARGET_ESP32P4
+#include <esp_phy_init.h>  // the P4 has no radio of its own
+#endif
+#if CONFIG_IDF_TARGET_ESP32P4
+#include <esp32-hal-hosted.h>
+#endif
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
@@ -138,7 +143,7 @@ bool poll(Event *&e) {
 void request(Req *r) {
   ensureQueues();
   // map tiles go to the card worker first: reading the card must never wait behind a slow download
-  bool card = (r->type == RQ_TILE && !r->sdTried) || r->type == RQ_APPEND || r->type == RQ_READ;
+  bool card = (r->type == RQ_TILE && !r->sdTried) || r->type == RQ_APPEND || r->type == RQ_READ || r->type == RQ_CHAT_CLEAR;
   QueueHandle_t q = card ? sdQ : rqQ;
   if (xQueueSend(q, &r, 0) != pdTRUE) delete r;
 }
@@ -861,7 +866,9 @@ static void healRadioIfDeaf(const char *why) {
   }
   Serial.printf("[wifi] %s and a scan hears no networks at all: wiping the radio calibration and restarting\n", why);
   phyHealFlag = PHY_HEALED;
+#if !CONFIG_IDF_TARGET_ESP32P4
   esp_phy_erase_cal_data_in_nvs();
+#endif
   delay(300);
   ESP.restart();
 }
@@ -955,6 +962,104 @@ static void startPortal(bool &portal) {
   post(e);
 }
 
+// ================================================================ the ESP32-C6's firmware (ESP32-P4 panels)
+#if CONFIG_IDF_TARGET_ESP32P4
+static std::mutex chipMtx;
+static std::string chipNoteText;
+static void chipCheck() {  // network task, once the link is up
+  if (!hostedIsInitialized()) return;
+  uint32_t a = 0, b = 0, c = 0, x = 0, y = 0, z = 0;
+  hostedGetHostVersion(&a, &b, &c);
+  hostedGetSlaveVersion(&x, &y, &z);
+  std::string n;
+  if (x == 0 && y == 0 && z == 0) n = "Wi-Fi chip firmware is too old for Bluetooth";
+  else if (x != a || y != b) n = "Wi-Fi chip firmware " + std::to_string(x) + "." + std::to_string(y) + "." + std::to_string(z) + " (panel expects " + std::to_string(a) + "." + std::to_string(b) + ")";
+  std::lock_guard<std::mutex> g(chipMtx);
+  chipNoteText = n;
+}
+std::string chipNote() {
+  std::lock_guard<std::mutex> g(chipMtx);
+  return chipNoteText;
+}
+// Download Espressif's matching firmware for the C6 and hand it over the link. The C6 keeps its old firmware
+// until the new one is complete and checked, so a failed download changes nothing.
+static void doChipUpdate() {
+  WifiBusy busy;
+  if (WiFi.status() != WL_CONNECTED) {
+    wifiStatus("Connect to Wi-Fi first: the update is downloaded.", false, false);
+    return;
+  }
+  const char *url = hostedGetUpdateURL();
+  Serial.printf("[c6] updating the ESP32-C6 from %s\n", url);
+  wifiStatus("Updating the Wi-Fi chip: downloading. Keep the power on.", false, true);
+  tlsApi.stop();
+  tlsTile.stop();
+  NetworkClientSecure tls;
+  tls.setCACertBundle(ca_bundle_start, ca_bundle_end - ca_bundle_start);  // verified, unlike the stock updater
+  HTTPClient http;
+  http.setUserAgent(UA);
+  http.setTimeout(20000);
+  if (!http.begin(tls, url)) {
+    wifiStatus("Wi-Fi chip update: couldn't start the download.", false, false);
+    return;
+  }
+  int code = http.GET();
+  int len = http.getSize();
+  if (code != 200 || len <= 0) {
+    Serial.printf("[c6] download failed: HTTP %d, size %d\n", code, len);
+    wifiStatus("Wi-Fi chip update: download failed (code " + std::to_string(code) + "). Nothing was changed.", false, false);
+    http.end();
+    return;
+  }
+  if (!hostedBeginUpdate()) {
+    wifiStatus("Wi-Fi chip update: the chip didn't accept an update. Nothing was changed.", false, false);
+    http.end();
+    return;
+  }
+  NetworkClient *stream = http.getStreamPtr();
+  static uint8_t buf[2048];
+  int left = len, lastPct = -1;
+  bool ok = true;
+  uint32_t idleSince = millis();
+  while (left > 0 && ok) {
+    int n = stream->available();
+    if (n <= 0) {
+      if (!http.connected() || millis() - idleSince > 20000) ok = false;
+      delay(2);
+      continue;
+    }
+    idleSince = millis();
+    n = stream->readBytes(buf, std::min(n, std::min(left, (int)sizeof buf)));
+    if (n <= 0 || !hostedWriteUpdate(buf, n)) ok = false;
+    left -= n;
+    int pct = (int)(100LL * (len - left) / len);
+    if (pct / 10 != lastPct / 10) {
+      lastPct = pct;
+      Serial.printf("[c6] %d%%\n", pct);
+      wifiStatus("Updating the Wi-Fi chip: " + std::to_string(pct) + "%. Keep the power on.", false, true);
+    }
+  }
+  http.end();
+  if (!ok || left != 0) {
+    Serial.println("[c6] the download stopped part way: the C6 keeps its old firmware");
+    wifiStatus("Wi-Fi chip update: the download stopped part way. Nothing was changed. Try again.", false, false);
+    return;
+  }
+  if (!hostedEndUpdate()) {
+    Serial.println("[c6] the C6 rejected the firmware it was sent");
+    wifiStatus("Wi-Fi chip update: the chip rejected the file. Nothing was changed.", false, false);
+    return;
+  }
+  if (!hostedActivateUpdate()) Serial.println("[c6] activate reported an error (older C6 firmware switches by itself on restart)");
+  Serial.println("[c6] update sent: restarting the panel");
+  wifiStatus("Wi-Fi chip updated. Restarting...", true, false);
+  delay(1500);
+  ESP.restart();
+}
+#else
+std::string chipNote() { return ""; }
+#endif
+
 // ================================================================ task
 static void task(void *) {
   sdBegin();
@@ -1044,6 +1149,15 @@ static void task(void *) {
 
   for (;;) {
     hasCarto = !cfg.cartoKey.empty();
+#if CONFIG_IDF_TARGET_ESP32P4
+    {
+      static uint32_t lastChip = 0;
+      if (millis() - lastChip > 10000) {
+        lastChip = millis();
+        chipCheck();
+      }
+    }
+#endif
     if (portal) {
       wm.process();
       // setup requests from the panel's own Wi-Fi picker work while the hotspot is up
@@ -1072,7 +1186,16 @@ static void task(void *) {
         }
         delete wr;
       }
-      if (!portal) continue;  // left the hotspot: carry on offline
+      if (!portal) {
+        // Left the hotspot: joined from the panel's own Wi-Fi list, or radio only chosen. Close the Welcome
+        // screen. (3.1.6 to 3.1.27 forgot this after a join from the list, so the screen stayed on
+        // "Connected to ..." until a restart.)
+        Event *e = new Event();
+        e->type = EV_PORTAL;
+        e->ok = false;
+        post(e);
+        continue;
+      }
       while (tiles.size() > 40) {
         delete tiles.front();
         tiles.pop_front();
@@ -1106,6 +1229,13 @@ static void task(void *) {
       }
       if (r->type == RQ_WIFI_SCAN) {
         doWifiScan();
+        delete r;
+        continue;
+      }
+      if (r->type == RQ_CHIP_UPDATE) {
+#if CONFIG_IDF_TARGET_ESP32P4
+        doChipUpdate();
+#endif
         delete r;
         continue;
       }

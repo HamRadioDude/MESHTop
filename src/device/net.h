@@ -74,9 +74,11 @@ struct Event {
 };
 
 enum ReqType : uint8_t {
-  RQ_CONFIG, RQ_CHANNELS, RQ_HISTORY, RQ_HEALTH, RQ_SEARCH, RQ_TILE, RQ_WIFI_SCAN, RQ_WIFI_CONNECT,
+  RQ_CONFIG, RQ_CHANNELS, RQ_HISTORY, RQ_HEALTH, RQ_SEARCH, RQ_TILE, RQ_WIFI_SCAN, RQ_WIFI_CONNECT, RQ_CHIP_UPDATE,
   RQ_APPEND,  // SD card: add b (a line) to the file a
   RQ_READ,    // SD card: read the end of file a -> EV_FILE (text = path, blob = contents)
+  RQ_CHAT_CLEAR,  // SD card: delete saved chats. a = the chats folder; b = a chat key ("c:..." / "d:...") to clear
+                  // just that chat from every file in it, or "" to delete them all
 };
 struct Req {
   ReqType type;
@@ -93,6 +95,8 @@ void start(const store::DeviceCfg &cfg);
 bool poll(Event *&e);  // UI thread
 void request(Req *r);  // UI thread
 void post(Event *e);   // network task
+// ESP32-P4 panels: the Wi-Fi/Bluetooth chip (ESP32-C6) and its firmware. "" when nothing needs doing.
+std::string chipNote();
 void dropTiles();      // forget queued tile requests (view changed)
 // Map tile pictures (256 x 256 RGB565, 128 KB each). A handed-back buffer is kept for the next tile (up to 2
 // spare) instead of going back to PSRAM, so a day of map use doesn't break PSRAM into small pieces.
