@@ -23,3 +23,6 @@ Open an issue and include:
 6. Add a line to `CHANGELOG.md` and open a pull request describing what changed and how you tested it.
 
 By contributing you agree your contribution is released under the MIT License.
+
+Contributors are named in `CREDITS.md`, under People. Add yourself in your pull request, or say so if you would
+rather not be listed.

@@ -158,8 +158,8 @@ use the map pack maker rather than downloading tiles in bulk.
 
 ## Credits and licence
 MESHtop is MIT-licensed (see `LICENSE`). It builds on a lot of other people's work: MeshCore, CoreScope, LVGL,
-NimBLE and more, all listed with their licences in [CREDITS.md](CREDITS.md). It's an independent project, not
-affiliated with MeshCore, CoreScope, Elecrow, Seeed Studio or Google.
+NimBLE and more, all listed with their licences in [CREDITS.md](CREDITS.md), along with the people who have
+contributed. It's an independent project, not affiliated with MeshCore, CoreScope, Elecrow, Seeed Studio or Google.
 
 One file is not MIT: the emoji pictures (`src/ui/emoji_data.c`) are made from Google's Noto Color Emoji and
 stay under its SIL Open Font License 1.1, in [licenses/NotoColorEmoji-OFL.txt](licenses/NotoColorEmoji-OFL.txt).

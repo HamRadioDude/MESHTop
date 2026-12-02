@@ -5,6 +5,17 @@ HamRadioDude, and grew out of ScopeThing for the Car Thing. It stands on a lot o
 what we use, what we learned from, and under what licence. Please keep it up to date with every change
 that draws on outside work.
 
+## People
+
+| Who | What they did |
+|---|---|
+| [Symo](https://github.com/Symo) | Wrote the Linux and Raspberry Pi build (`linux/`). Reported the empty boxes in names that have emoji, with a clear write-up of the choices, which led to colour emoji in 3.1.32. |
+
+Thank you as well to everyone who has tested a build, sent a log or reported a bug, and to everyone who has
+supported the project on [Buy Me a Coffee](https://buymeacoffee.com/hamradiodude).
+
+Helped and not listed here, or listed and would rather not be? Open an issue or a pull request.
+
 ## Protocols and reference implementations
 
 | Project | Licence | How MESHtop uses it |

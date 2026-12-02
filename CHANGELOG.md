@@ -27,6 +27,7 @@ Emoji in colour, to read and to send.
 - Fixed: the "Found in N s" line under Find a route lost its last character or two.
 - For developers: 26 new simulator checks (88 in all), now also clean at the P4's 1024 x 600. Symo's Linux
   build will need `src/ui/emoji_font.cpp` and `src/ui/emoji_data.c` added to its file list.
+- `CREDITS.md` now names the people who have contributed, not only the projects MESHtop builds on.
 
 ## 3.1.31, and 4.0.0-alpha7 for the ESP32-P4 panels (test builds)
 - **Florida Mesh added to the CoreScope server list** on the settings page (`https://analyzer.mc.flmesh.us`).
