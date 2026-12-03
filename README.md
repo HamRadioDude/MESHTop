@@ -1,5 +1,5 @@
 # MESHtop
-
+Got a question? The **[FAQ](FAQ.md)** probably answers it. Please....
 ![MESHtop on the desk](images/meshtop-desk.jpg)
 
 **A desk screen for your MeshCore mesh.** MESHtop turns the Elecrow CrowPanel Advance 7" (ESP32-S3, 800x480 touch)
