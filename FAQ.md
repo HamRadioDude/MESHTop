@@ -1,0 +1,210 @@
+# MESHtop FAQ
+
+Short answers to the questions that come up most. Step-by-step instructions are in the
+[beginner's guide](GUIDE.md).
+
+**Before you ask for help, check which version your panel is running.** It is on the **STATUS** tab and at the
+bottom of the settings page. Many problems are already fixed in a newer release.
+
+Jump to: [Getting it running](#getting-it-running) · [Updating](#updating) · [The map](#the-map) ·
+[Traffic and CoreScope](#traffic-and-corescope) · [Your radio and messages](#your-radio-and-messages) ·
+[The screen](#the-screen) · [ESP32-P4 panels](#esp32-p4-panels) · [Problems and requests](#problems-and-requests)
+
+## Getting it running
+
+### Which panel does MESHtop run on?
+Two, and only these two:
+- **Elecrow CrowPanel Advance 7"** (ESP32-S3, 800 x 480), hardware V1.3, V1.4 or V1.5. The version is on the
+  board's label. This is the main one, and what the guide describes.
+- **Elecrow CrowPanel Advanced 7" with ESP32-P4** (1024 x 600, also the 9" and 10.1"). Early test builds only.
+
+### Does it work with Meshtastic?
+No. MESHtop is for [MeshCore](https://meshcore.io). MeshCore and Meshtastic are two different mesh systems that
+don't talk to each other, even though they often run on the same radios.
+- **Your radio:** many radios sold for Meshtastic can run MeshCore instead. [flasher.meshcore.io](https://flasher.meshcore.io)
+  lists the supported boards. A radio runs one or the other, not both at once.
+- **Your map card:** map tiles in the `/maps/osm/z/x/y.png` folder layout, which Meshtastic devices also use,
+  work in MESHtop as they are.
+
+### Which file do I flash?
+| | File | Address | Erase first? |
+|---|---|---|---|
+| A new panel | `...-FULL-at-0x0.bin` | `0x0` | Yes |
+| Updating | `...-UPDATE-at-0x10000.bin` | `0x10000` | **No** |
+
+Files for the ESP32-S3 panel start with `meshtop-v3`, files for the ESP32-P4 panels with `meshtop-p4-v4`. They
+are not interchangeable. The wrong file does no harm: the panel won't start, and flashing the right file fixes it.
+
+### The panel keeps restarting after I flashed it
+It was flashed at the wrong address. Some flashers default to `0x1000`. Erase, then flash the FULL file at `0x0`.
+
+### Do I need a MeshCore radio?
+No. Without a radio, MESHtop shows your area's map, traffic and channels from a CoreScope server. With a radio
+(a MeshCore companion with the **Companion Radio (BLE)** firmware from
+[flasher.meshcore.io](https://flasher.meshcore.io)) you can also read and send messages.
+
+### Do I need Wi-Fi?
+No. On the welcome screen, tap **Use without Wi-Fi (radio only)** and pair your radio. Add an offline map pack
+and the panel needs no internet at all. The guide's section 5 has the details.
+
+### My area's CoreScope server isn't in the list
+On the settings page, choose **Not listed: enter it here** and type its address. Your local mesh group will know
+it. To check an address, add `/api/observers` to it in a browser: if you see a list of observers, MESHtop can
+use it. To get a server added to the list, open an issue with its address.
+
+### Where are the case files?
+STEP files are in [`case/`](case). Printable STL files are on Printables; the link is in the release notes.
+Print settings and assembly are in the guide's section 2.
+
+## Updating
+
+### Which version do I have?
+Look at the **STATUS** tab on the panel, or at the bottom of the settings page.
+
+### How do I update without losing my settings?
+Flash the **UPDATE** file at `0x10000` and **don't press Erase**. Wi-Fi, area, PIN and all other settings stay.
+
+### My settings were gone after an update
+The flasher erased the panel first, or the FULL file was used. For updates, use the UPDATE file at `0x10000`
+without Erase.
+
+### Are there known problems in the current release?
+**3.1.32:** with some map views, map tiles go black one after another and come back, and the panel can restart
+now and then. Both are fixed in the 3.1.x release that follows it. The [changelog](CHANGELOG.md) lists what
+each version fixed.
+
+## The map
+
+### Part of my map is a different colour, like a rectangle laid over it
+Nothing is broken. The map can come from three places, and each looks different:
+- **OpenStreetMap tiles from the internet.** At night the panel darkens them itself and keeps their colours.
+- **CARTO's night map** (only with a CARTO key): black with grey roads.
+- **A map pack on your memory card**, which the pack maker draws in its own, simpler style.
+
+The panel looks on the memory card first and goes to the internet only for what the card doesn't have. So a map
+pack shows as a block next to internet tiles, and with a CARTO key you see CARTO only where the card has
+nothing saved. For one look everywhere:
+- **Panel with Wi-Fi:** use no map pack and no CARTO key.
+- **Panel without internet:** make the map pack big enough for everything you look at.
+
+### Do I need a memory card or a map pack?
+No. With Wi-Fi, the map comes from the internet as you look around. With a card in, the panel saves those
+tiles, so places you have looked at keep working offline. A map pack is for a panel with no internet.
+
+### What is the CARTO key for?
+It is optional. With a key, the night map uses CARTO's dark style (black with grey roads) instead of the
+panel's own darkened, coloured map. If you are not sure you want that, leave the field empty.
+
+### The panel says "no card found"
+Set the two switches on the back of the panel: the first to **1 1**, the second to **1 0**. The card must be
+FAT32 or exFAT.
+
+### The map is blank or just a grid
+Give it a moment, especially while the panel says CONNECTING. If you use a map pack, check that it covers the
+area and zoom you are looking at. Also check **Night map style** on the settings page: one of its choices is
+"No map (grid only)".
+
+## Traffic and CoreScope
+
+### MESHtop shows less traffic than my CoreScope's live page. Which one is right?
+Both use the same live feed. MESHtop draws less on purpose:
+- only traffic that touches your **Radius** around your **Area**
+- at most six paths for one transmission, and the same path only once a minute
+- no nodes without a position, and no hops longer than 250 miles
+- control traffic is switched off until you turn it on in FEED's filters
+
+They can also disagree about which repeater a packet went through. A packet names each repeater by a very
+short ID, and several repeaters can share one. Where the two disagree, trust the CoreScope page: it knows
+every node, and MESHtop only loads the nodes inside your Radius.
+
+### How do I watch a mesh that is far from me?
+On the settings page, set **Area** to a place in that mesh, set **Radius** to cover it (up to 300 miles), and
+pick that mesh's CoreScope server.
+
+### Does MESHtop send anything from my radio to the internet?
+No. MESHtop only reads from CoreScope. Nothing your radio hears or sends is passed on. With **Data source** set
+to *My radio only*, CoreScope is never contacted at all. Every build is checked for this.
+
+### It says CONNECTING for a long time
+The panel can't reach the CoreScope server. Check the server address on the settings page and your internet.
+The map and your radio still work.
+
+## Your radio and messages
+
+### My radio won't connect
+1. Disconnect it from the MeshCore phone app, or turn off your phone's Bluetooth.
+2. Check the PIN (MeshCore's default is 123456).
+3. Make sure the radio has the **Companion Radio (BLE)** firmware.
+4. Restart the panel.
+
+### Can the panel and the phone app use the radio at the same time?
+No. A companion radio talks to one device at a time. Whichever connects first has it.
+
+### Why doesn't the phone app show messages I sent from MESHtop?
+The radio keeps no copy of what it sends, so the phone app has nothing to pick up. That is how MeshCore works
+today. Messages you *receive* can wait on the radio for the phone: switch on **Leave messages for my phone** on
+the settings page.
+
+### Who can read my saved chats?
+Anyone who has the memory card. Saved chats are plain text on the card, private channels and direct messages
+included. The Messages page asks for a PIN. To stop saving, untick **Keep my chats on the SD card** on the
+settings page.
+
+### Emoji show as empty rectangles
+Your panel is running a version older than 3.1.32, which is when colour emoji arrived. Update to the latest
+release.
+
+### Some emoji look different from my phone
+Combined emoji show as their parts: a flag as its two letters, a skin tone as the plain yellow version, a
+family as separate faces.
+
+## The screen
+
+### Can the screen dim or switch off by itself?
+It can dim. On the settings page, set **Dim the screen when untouched** to *At night* or *Always*. After the
+idle time (**Go back to the map when untouched for**, on the same page) the panel returns to the map and dims.
+A touch brings it back. It does not switch fully off.
+
+### Will the picture burn in?
+The panel is an LCD, which does not burn in the way an OLED screen does.
+
+## ESP32-P4 panels
+
+### Does the radio work on the P4?
+Not yet. Bluetooth to the radio isn't working on the P4 panels. The map, CoreScope traffic and channels do.
+
+### There are two P4 files. Which one?
+They are for different chip revisions: `chip-before-rev3` and `chip-rev3-or-later`. The flasher prints the
+chip's revision when it connects. If you can't tell, try one: the wrong one won't start, and flashing the other
+fixes it.
+
+## Problems and requests
+
+### How do I report a problem?
+Open an issue on the **Issues** tab, **one problem per issue**, and say:
+- your MESHtop version (STATUS tab)
+- your panel and its hardware version (on the board's label)
+- what you did, what you expected and what happened
+- a log, if you can get one
+
+**Take private lines out of a log before you post it:** your Wi-Fi name, the `[area]` line and the address
+lookup line above it (they give your location), lines with an IP address, and `wifi:` lines with MAC addresses.
+
+### How do I get a log?
+Plug the panel into a computer by USB-C and open a serial monitor at 115200 baud. The
+[guide](GUIDE.md#getting-a-log-for-bug-reports) has the steps.
+
+### Lines in the log that look worse than they are
+- `wifi:CCMP replay detected`: your router sent the same packet twice. Harmless unless Wi-Fi also keeps dropping.
+- `sdSelectCard(): Select Failed`, now and then: the memory card was slow to answer and one map tile was not
+  saved. If you see it often, try another card.
+- `esp-aes: Failed to allocate memory`: the panel was short of memory for a moment and one download failed. It
+  is tried again by itself. If you see many of these, please open an issue.
+
+### Can you add a feature?
+Open an issue that says what you would like and why, one request per issue. MESHtop is open source, so you can
+also build it yourself: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Can I ask on YouTube instead?
+Please ask here, on the Issues tab. An answer on GitHub can be found by the next person with the same
+question. A YouTube comment gets buried.
