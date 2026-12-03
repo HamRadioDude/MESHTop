@@ -232,7 +232,9 @@ static void handleRoot() {
   h += "<h2>MAP + THEME</h2>";
   h += select("theme", "Theme", s.theme, {{"auto", "Auto: day mode from sunrise to sunset"}, {"dark", "Always dark"}, {"day", "Always day"}});
   h += select("style", "Night map style", s.mapStyle, {{"dark", "Dark"}, {"light", "Light (dimmed)"}, {"none", "No map (grid only)"}});
-  h += text("carto", "CARTO API key (optional)", c.cartoKey, "Leave empty to use OpenStreetMap tiles, darkened on the panel.");
+  h += text("carto", "CARTO API key (optional)", c.cartoKey,
+            "Leave empty for the panel's own night map: OpenStreetMap, darkened here, in colour. With a key the night map is CARTO's instead: black with grey roads.");
+  h += check("cartoday", "Use CARTO for the day map too (needs the key)", c.cartoDay);
   h += check("ctrl", "Show CONTROL packets (ACKs etc.)", s.showControl);
   h += "<h2>MY NODES + ALERTS</h2>";
   h += text("mynodes", "My Nodes (names or key prefixes, comma separated)", s.myNodesText, "You can also add nodes on the panel: tap a node on the map, or use Find node.");
@@ -308,6 +310,7 @@ static void handleSave() {
   s.mapStyle = arg("style");
   if (server.hasArg("theme")) s.theme = arg("theme");
   c.cartoKey = arg("carto");
+  c.cartoDay = server.hasArg("cartoday");
   s.showControl = server.hasArg("ctrl");
   s.myNodesText = arg("mynodes");
   s.alertMyNodes = server.hasArg("almine");

@@ -1,5 +1,9 @@
 #include "core/model.h"
 #include "core/textfix.h"
+#include "core/tilemem.h"
+#include "device/limits.h"
+#include <vector>
+#include <algorithm>
 #include <cstdio>
 #include <cassert>
 using namespace st;
@@ -118,5 +122,244 @@ int main() {
     if (!u) printf("FAIL UTF-8 helpers\n"), bad++;
     printf("message text and UTF-8 helpers: %s\n", bad ? "FAILED" : "ok");
     if (bad) return 1;
+  }
+  {  // Where a map tile comes from (core/tilemem.h), played through the way the card worker, the network task
+     // and the map's own upgrade requests work together. With a CARTO key the night map ends up CARTO's
+     // wherever CARTO can be had, and a square is never left empty while the card has any tile for it.
+    enum Src { NONE, CARTO_SAVED, CARTO_NET, CARD_OTHER, OSM_NET };
+    struct Shown {
+      Src first, last;  // what the square shows at once, and in the end
+      bool standIn;     // the map still treats it as a stand-in
+      bool toldOfMiss;  // a failed upgrade was reported to the map (it must not be)
+    };
+    auto play = [](bool night, bool key, bool online, bool cartoOnCard, bool otherOnCard, bool cartoReachable) {
+      // one request, as the card worker and then the network task treat it
+      auto one = [&](bool upgrade, bool &standIn, bool &told) {
+        st::TileAsk ask = {night, key, upgrade};
+        standIn = false;
+        told = true;
+        if (st::tileWantsCarto(ask) && cartoOnCard) return CARTO_SAVED;  // the card worker
+        if (st::tileCardOthers(ask) && otherOnCard) {
+          standIn = st::tileStandIn(ask, false);
+          return CARD_OTHER;
+        }
+        if (online) {  // the network task
+          if (!st::tileWantsCarto(ask)) return OSM_NET;
+          if (cartoReachable) return CARTO_NET;
+        }
+        told = st::tileReportMiss(ask);
+        return NONE;
+      };
+      Shown s = {NONE, NONE, false, false};
+      bool told = true;
+      s.first = s.last = one(false, s.standIn, told);
+      for (int i = 0; i < 3 && s.standIn && online; i++) {  // the map asks for CARTO's own tile while it shows a stand-in
+        bool standIn = false;
+        Src got = one(true, standIn, told);
+        if (got != NONE) {
+          s.last = got;
+          s.standIn = standIn;
+        } else if (told) s.toldOfMiss = true;
+      }
+      return s;
+    };
+    int wrong = 0, empty = 0, mismarked = 0, noisy = 0;
+    for (int m = 0; m < 64; m++) {
+      bool night = m & 1, key = m & 2, online = m & 4, cartoOnCard = m & 8, otherOnCard = m & 16, cartoReachable = m & 32;
+      bool wants = night && key;
+      Src want = !wants ? (otherOnCard ? CARD_OTHER : online ? OSM_NET : NONE)
+                 : cartoOnCard ? CARTO_SAVED : (online && cartoReachable) ? CARTO_NET : otherOnCard ? CARD_OTHER : NONE;
+      Shown s = play(night, key, online, cartoOnCard, otherOnCard, cartoReachable);
+      wrong += s.last != want;                                                   // what the square shows in the end
+      empty += ((wants && cartoOnCard) || otherOnCard) && s.first == NONE;       // the card had a tile, yet the square began empty
+      mismarked += s.standIn != (wants && s.last == CARD_OTHER);                 // marked a stand-in exactly while it is one
+      noisy += s.toldOfMiss;
+    }
+    bool waits = st::tileUpgradeWaitMs(0) <= 5000 && st::tileUpgradeWaitMs(250) <= 600000 && st::tileUpgradeWaitMs(1) >= 20000;
+    for (int i = 0; i < 20; i++) waits = waits && st::tileUpgradeWaitMs(i) <= st::tileUpgradeWaitMs(i + 1);
+    printf("map tile sources: 64 cases; wrong in the end %d, began empty though the card had a tile %d, stand-in marked wrongly %d, "
+           "failed upgrade reported %d; waits between upgrade requests %s\n", wrong, empty, mismarked, noisy, waits ? "ok" : "WRONG");
+    if (wrong || empty || mismarked || noisy || !waits) {
+      printf("FAIL map tile sources\n");
+      return 1;
+    }
+  }
+  {  // The lists that stop a route being drawn twice only matter for a few minutes, so they must stay small.
+     // Until 3.1.35 they grew to 1,500 paths (about 250 KB of the panel's PSRAM) before they were swept.
+    Model rm;
+    rm.nowMs = [] { return T; };
+    int drawn = 0;
+    rm.onRoute = [&](const Route &) { drawn++; };
+    rm.cfg.radiusMi = 40;
+    rm.upsertNode(K('a','1'), "Alpha-RPT", "repeater", true, 41.90, -87.70, 0);
+    rm.upsertNode(K('b','2'), "Bravo-RPT", "repeater", true, 41.80, -87.90, 0);
+    rm.upsertNode(K('c','3'), "Charlie", "repeater", true, 41.70, -87.60, 0);
+    Observer ro; ro.id = K('f','6'); ro.name = "Obs-Home"; ro.hasLoc = true; ro.lat = 41.88; ro.lon = -87.63;
+    rm.setObservers({ro});
+    rm.markDirectoryReady();
+    auto heard = [&](const std::string &hash, std::vector<std::string> hops) {
+      PacketIn x;
+      x.hash = hash;
+      x.typeName = "ADVERT";
+      x.hops = std::move(hops);
+      x.observerId = K('f','6');
+      rm.handlePacket(x);
+    };
+    size_t most = 0;
+    for (int sec = 0; sec < 1800; sec++) {  // half an hour, three new transmissions a second
+      T += 1000;
+      heard("r" + std::to_string(sec) + "a", {"a1", "b2"});
+      heard("r" + std::to_string(sec) + "b", {"b2", "c3"});
+      heard("r" + std::to_string(sec) + "c", {"c3", "a1"});
+      most = std::max(most, rm.pathsKept());
+    }
+    int steady = drawn;
+    T += 1000;
+    heard("dup", {"a1", "b2"});
+    T += 30000;
+    heard("dup", {"a1", "b2"});  // the same path of the same transmission half a minute later: not drawn again
+    int dup = drawn - steady;
+    steady = drawn;
+    const std::vector<std::vector<std::string>> ways = {{"a1"}, {"b2"}, {"c3"}, {"a1", "b2"}, {"b2", "a1"}, {"b2", "c3"}, {"c3", "b2"}, {"c3", "a1"}};
+    for (auto &w : ways) {  // one transmission heard over eight different paths: six are drawn
+      T += 1000;
+      heard("many", w);
+    }
+    int many = drawn - steady;
+    // three a second: a path is kept 60 to 80 seconds (240 at most), a transmission's count 300 to 320 (960 at most)
+    printf("route memory: %zu entries at the most in half an hour (must stay under 1300); a repeat drawn %d time (1); eight paths of one transmission drawn %d times (6)\n",
+           most, dup, many);
+    if (most > 1300 || most < 900 || dup != 1 || many != 6) {
+      printf("FAIL route memory\n");
+      return 1;
+    }
+  }
+  {  // Map tiles and memory, played through the way main.cpp does it, for every amount of memory the panel
+     // could have. Whatever is free: the tiles of the screen load, as many as fit, and then stay. Nothing is
+     // let go and loaded again for ever (3.1.26 and 3.1.27-34 did that: tiles going black in turn), and a map
+     // that is showing keeps its tiles however long it goes without a redraw (3.1.35 let one go).
+    const size_t KB = 1024, TILE = 132 * KB, FILEB = 50 * KB;  // a tile in memory, and its file while it is decoded
+    const st::TileLimits &L = lim::TILE_LIMITS;
+    const int SHOWN = 15;  // 800 x 480 shows up to 5 x 3 tiles
+    struct T2 {
+      int id;
+      uint32_t used, pass;
+    };
+    struct Result {
+      int heldEnd = 0, heldAfterMove = 0, lateLoads = 0, shownDrops = 0, refused = 0;
+      size_t lowestSteady = (size_t)-1;
+      bool gaveBackWhileHidden = true;
+    };
+    // what: 0 nothing else happens
+    //       1 the map is moved three tiles sideways at second 100
+    //       2 something else takes 300 KB for one second at second 60;  3 the same for six seconds
+    //       4 a quiet map: from second 60 it is only redrawn every two minutes, while the rest of the panel
+    //         slowly takes 300 KB more
+    //       5 another tab is up from second 100 to second 220, then the map again
+    auto play = [&](size_t base, int what) {
+      Result r;
+      std::vector<T2> cache = {{100, 1, 0}, {101, 2, 0}, {102, 3, 0}};  // three tiles left from another view
+      std::vector<std::pair<int, int>> pending;                        // tile -> the second it may be asked for again
+      st::TileCritical low;
+      bool critical = false;
+      uint32_t pass = 0, tilePass = 0, hiddenFor = 0;
+      size_t other = 0;  // memory something else is using just now
+      auto freeNow = [&](size_t extra) {
+        size_t used = cache.size() * TILE + other + extra;
+        return base > used ? base - used : (size_t)0;
+      };
+      auto trim = [&](bool tick) {
+        if (tick) critical = low.check(freeNow(0), L);
+        for (;;) {
+          auto shown = [&](size_t i) { return st::tileOnScreen(cache[i].pass, tilePass, hiddenFor); };
+          int i = st::tileToDrop(cache.size(), freeNow(0), critical, L, shown, [&](size_t k) { return cache[k].used; });
+          if (i < 0) break;
+          r.shownDrops += shown((size_t)i);
+          cache.erase(cache.begin() + i);
+        }
+      };
+      const int END = what == 4 ? 600 : what == 5 ? 420 : 260;
+      for (int sec = 0; sec < END; sec++) {
+        uint32_t now = 10 + 1000u * sec;
+        int first = what == 1 && sec >= 100 ? 3 : 0;  // the view: tiles first .. first + SHOWN - 1
+        other = (what == 2 && sec == 60) || (what == 3 && sec >= 60 && sec < 66) ? 300 * KB : 0;
+        if (what == 4) other = (size_t)std::clamp(sec - 60, 0, 300) * KB;
+        bool hidden = what == 5 && sec >= 100 && sec < 220;
+        hiddenFor = hidden ? 1000u * (sec - 100 + 1) : 0;
+        bool redraw = !hidden && (what != 4 || sec < 60 || sec % 120 == 0);
+        std::vector<int> wanted;
+        if (redraw) {  // the map uses the tiles it has and notes the ones it lacks
+          tilePass = ++pass;
+          for (int id = first; id < first + SHOWN; id++) {
+            bool have = false;
+            for (auto &t : cache)
+              if (t.id == id) {
+                t.used = now;
+                t.pass = pass;
+                have = true;
+              }
+            if (have) continue;
+            bool waits = false;
+            for (auto &p : pending) waits = waits || (p.first == id && sec < p.second);
+            if (waits) continue;
+            std::erase_if(pending, [&](auto &p) { return p.first == id; });
+            pending.push_back({id, sec + 90});
+            wanted.push_back(id);
+          }
+        }
+        // the next round of loop(): make room first, then ask
+        if (!wanted.empty()) trim(false);
+        for (int id : wanted) {
+          std::erase_if(pending, [&](auto &p) { return p.first == id; });
+          if (!st::tileAdmit(freeNow(0), L)) {  // refused: asked again in a minute
+            pending.push_back({id, sec + 60});
+            r.refused++;
+            continue;
+          }
+          // while a tile is decoded its file is in memory too; the once-a-second check may fall right then
+          if (id % 4 == 0) critical = low.check(freeNow(TILE + FILEB), L);
+          if (cache.size() >= 16) {  // the cache is full: the tile used longest ago goes
+            size_t lru = 0;
+            for (size_t i = 1; i < cache.size(); i++)
+              if ((int32_t)(cache[i].used - cache[lru].used) < 0) lru = i;
+            cache.erase(cache.begin() + lru);
+          }
+          cache.push_back({id, now, tilePass});
+          if (sec >= END - 60) r.lateLoads++;
+          trim(false);
+        }
+        trim(true);  // the once-a-second check
+        int held = 0;
+        for (auto &t : cache) held += t.id >= first && t.id < first + SHOWN;
+        if (sec == 100) r.heldAfterMove = held;
+        if (sec == END - 1) r.heldEnd = held;
+        if (what <= 1 && sec > 30) r.lowestSteady = std::min(r.lowestSteady, freeNow(0));
+        if (what == 5 && sec == 215) r.gaveBackWhileHidden = freeNow(0) >= L.trimBelow || cache.empty();
+      }
+      return r;
+    };
+    int cases = 0, bad[7] = {0};
+    for (size_t base = 300 * KB; base <= 3600 * KB; base += 4 * KB) {  // free PSRAM with no tile held
+      int fit = base >= L.admitAt ? (int)std::min<size_t>(SHOWN, (base - L.admitAt) / TILE + 1) : 0;
+      bool calm4 = base >= fit * TILE + 300 * KB + L.criticalBelow;  // in case 4, memory never gets critically short
+      for (int what = 0; what < 6; what++) {
+        Result r = play(base, what);
+        cases++;
+        bad[0] += r.lateLoads > 0;                             // still loading in the last minute: something keeps being thrown out
+        bad[1] += (what != 4 || calm4) && r.heldEnd != fit;    // as many of the screen's tiles as fit, no fewer: also after a dip, a move, a quiet spell, another tab
+        bad[2] += (what <= 1 || what == 5 || (what == 4 && calm4)) && r.shownDrops > 0;  // a tile on the screen is never let go without real need
+        bad[3] += what == 1 && fit == SHOWN && r.heldAfterMove != SHOWN;                   // moved: the new tiles come at once, not a minute later
+        bad[4] += what == 2 && base >= SHOWN * TILE + 300 * KB + L.criticalBelow / 2 && r.shownDrops > 0;  // a short dip that stays above the last-resort line costs nothing
+        bad[5] += what <= 1 && fit > 0 && r.lowestSteady + TILE < L.admitAt;               // tiles alone never take memory under admitAt less one tile
+        bad[6] += !r.gaveBackWhileHidden;                      // with another tab up for a minute, tiles give memory back
+      }
+    }
+    printf("map tile memory: %d cases; kept reloading %d, wrong number of tiles %d, lost a shown tile without need %d, slow after a move %d, "
+           "lost tiles to a short dip %d, went too low %d, kept memory while hidden %d\n", cases, bad[0], bad[1], bad[2], bad[3], bad[4], bad[5], bad[6]);
+    for (int b : bad)
+      if (b) {
+        printf("FAIL map tile memory\n");
+        return 1;
+      }
   }
 }

@@ -25,6 +25,7 @@ void onAlert(const st::Alert &a);
 void onChatMsg(const std::string &channel, const st::ChatMsg &m);
 void mapChanged();       // new tiles or directory/My Nodes changes: re-bake the map
 uint32_t mapRedrawMaxMs();  // longest map redraw (ms) since the last call; resets
+bool mapOnScreen();         // the MAP tab is the one showing
 void mapFallbackChanged();  // the map started or stopped using your radio because CoreScope is unreachable
 void configChanged();    // area / radius / style changed: recenter
 void channelsChanged();  // channel list arrived

@@ -466,6 +466,42 @@ static bool keepNode(const RawNode &n, const std::vector<std::string> &mine) {
   return false;
 }
 
+// Map tiles the network task still has to download (the card worker hands them on), oldest first.
+static std::deque<Req *> tiles;
+static void keepTile(Req *r) {  // the map asks again while a slow download is still queued: keep one
+  for (Req *q : tiles)
+    if (q->z == r->z && q->x == r->x && q->y == r->y && q->style == r->style && q->gen == r->gen) {
+      delete r;
+      return;
+    }
+  tiles.push_back(r);
+}
+// A few map tiles in between the downloads of a long burst (the pages of the node list, the health of each
+// saved node), so the map isn't left waiting for all of it. Until 3.1.38 tiles from the internet came after
+// the whole start-up burst, about two minutes in. Tile requests waiting in the request queue are picked out;
+// everything else goes back to the front of the queue in its old order. Only called while online.
+static void tilesMeanwhile(int max) {
+  Req *r;
+  std::vector<Req *> others;
+  while (xQueueReceive(rqQ, &r, 0) == pdTRUE) {
+    if (r->type == RQ_TILE) keepTile(r);
+    else others.push_back(r);
+  }
+  for (auto it = others.rbegin(); it != others.rend(); ++it)
+    if (xQueueSendToFront(rqQ, &*it, 0) != pdTRUE) delete *it;
+  for (int i = 0; i < max; i++) {
+    while (!tiles.empty() && tiles.front()->gen != tileGen) {
+      delete tiles.front();
+      tiles.pop_front();
+    }
+    if (tiles.empty()) break;
+    Req *t = tiles.front();
+    tiles.pop_front();
+    doTile(*t, true);
+    delete t;
+  }
+}
+
 static bool loadDirectory() {
   dirStatus(st::CONN_WAIT, "Loading observers...");
   {
@@ -515,6 +551,7 @@ static bool loadDirectory() {
   std::vector<std::string> mine;
   for (auto &m : store::listsSnapshot().myNodes) mine.push_back(m.first);
   for (int offset = 0, page = 0; page < 100; page++) {
+    if (page) tilesMeanwhile(2);  // here, not at the end of the round: the last page's parsed list is gone by now
     dirStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
     PDoc doc;
     int code = getJsonRetry(base() + "/api/nodes?limit=" + std::to_string(NODE_PAGE) + "&offset=" + std::to_string(offset), doc, &f, 25000);
@@ -707,6 +744,7 @@ static void doHealth(const std::vector<std::string> &keys) {
     }
     e->health.push_back(h);
     ws.loop();
+    tilesMeanwhile(1);
   }
   post(e);
 }
@@ -1145,10 +1183,10 @@ static void task(void *) {
   bool reconnecting = false;
   int reconnTry = 0;
   uint32_t reconnAt = 0, reconnStarted = 0;
-  std::deque<Req *> tiles;
 
   for (;;) {
     hasCarto = !cfg.cartoKey.empty();
+  cartoDay = cfg.cartoDay;
 #if CONFIG_IDF_TARGET_ESP32P4
     {
       static uint32_t lastChip = 0;
@@ -1221,10 +1259,7 @@ static void task(void *) {
     Req *r;
     while (xQueueReceive(rqQ, &r, 0) == pdTRUE) {
       if (r->type == RQ_TILE) {
-        bool dup = false;  // the map asks again while a slow download is still queued: keep one
-        for (Req *q : tiles) dup |= q->z == r->z && q->x == r->x && q->y == r->y && q->style == r->style && q->gen == r->gen;
-        if (dup) delete r;
-        else tiles.push_back(r);
+        keepTile(r);
         continue;
       }
       if (r->type == RQ_WIFI_SCAN) {
@@ -1411,11 +1446,14 @@ static void task(void *) {
 void start(const store::DeviceCfg &c) {
   cfg = c;
   hasCarto = !cfg.cartoKey.empty();
+  cartoDay = cfg.cartoDay;
   ensureQueues();
   // Core 1, same priority as the UI. The display's refill interrupt lives on core 1 and pre-empts
   // anything there; JSON parsing and PNG decoding on core 0 used to compete with it for PSRAM and
   // starve the screen (lines, shaking). Core 0 is left to Wi-Fi and Bluetooth, which use internal RAM.
-  xTaskCreatePinnedToCore(task, "net", 20480, nullptr, 1, nullptr, 1);
+  // 12 KB: measured on a real panel (3.1.33), this task never used more than 6.2 KB of the 20 KB it had.
+  // The 8 KB given back is internal memory, the scarce kind, and more than covers the screen task's larger stack.
+  xTaskCreatePinnedToCore(task, "net", 12288, nullptr, 1, nullptr, 1);
   xTaskCreatePinnedToCore(cardTask, "card", 8192, nullptr, 1, nullptr, 1);  // map tiles from the SD card
 }
 

@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "core/tilemem.h"
+
 namespace lim {
 
 // ---- PSRAM
@@ -15,17 +17,23 @@ constexpr size_t TILE_SLOTS = 40;  // 1024 x 600 shows up to 5 x 4 tiles, and th
 #else
 constexpr size_t TILE_SLOTS = 16;
 #endif
-// When PSRAM free drops under this, the tile cache lets its least-used tiles go...
-constexpr size_t TILE_TRIM_BELOW = 800 * 1024;  // only tiles the map isn't showing: see trimTiles() in main.cpp
-// ...but always keeps this many (a screenful).
-constexpr size_t TILE_TRIM_KEEP = 10;
-// Under this the panel is in trouble (3.1.24 crashed when opening a long chat with 160 KB free): the tile
-// cache drops to TILE_PRESSURE_KEEP and spare tile buffers are freed. Checked once a second.
-constexpr size_t TILE_PRESSURE_BELOW = 400 * 1024;  // the same as TILE_MIN_PSRAM: no new tile arrives to undo it
-constexpr size_t TILE_PRESSURE_KEEP = 4;
-// Tiles wait (asked again in a minute) when PSRAM free is under this. A day of running normally sits at
-// 550-700 KB (640 KB in 3.1.14 was too high: maps stopped loading). Since 3.1.18 decoding needs no new memory.
+// The three amounts of free PSRAM that steer the map's tile cache. The logic is in core/tilemem.h.
+// Under this, tiles the map isn't showing are let go (and spare tile buffers are freed).
+constexpr size_t TILE_TRIM_BELOW = 800 * 1024;
+// A new tile is only read and decoded with this much free; otherwise it waits and is asked for again in a
+// minute. (640 KB in 3.1.14 was too high: maps stopped loading.) Since 3.1.18 decoding needs no new memory
+// beyond the tile itself.
 constexpr size_t TILE_MIN_PSRAM = 400 * 1024;
+// Under this on two checks a second apart (or under half of it on one), the panel is in trouble (3.1.24
+// crashed opening a long chat with 160 KB free): tiles the map is showing are let go too, down to
+// TILE_CRITICAL_KEEP, until TILE_MIN_PSRAM is free again. This must stay a tile (128 KB) and its file (up to
+// ~60 KB) under TILE_MIN_PSRAM, so that a tile which was let in can never set it off. From 3.1.26 to 3.1.34
+// both were 400 KB: a screen of 15 tiles that left 393 KB free was let in, cut to 11 as an emergency and let
+// in again, for ever (tiles going black in turn).
+constexpr size_t TILE_CRITICAL_BELOW = 200 * 1024;
+constexpr size_t TILE_CRITICAL_KEEP = 4;
+static_assert(TILE_MIN_PSRAM >= TILE_CRITICAL_BELOW + 128 * 1024 + 64 * 1024, "a tile that is let in must not be able to set off the critical trim");
+constexpr st::TileLimits TILE_LIMITS = {TILE_TRIM_BELOW, TILE_MIN_PSRAM, TILE_CRITICAL_BELOW, TILE_CRITICAL_KEEP};
 // Free PSRAM to leave untouched when reading the end of a log file from the card for the web page.
 constexpr size_t READ_TAIL_SPARE = 300 * 1024;
 // Nodes asked of CoreScope per page: ~100 KB of JSON. After a day PSRAM has no 256 KB pieces left.

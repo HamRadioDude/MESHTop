@@ -11,4 +11,8 @@ extern const lv_font_t font12, font14, font16, font18, font20, font24, font28;
 // `colour` is false for the few signs drawn in the text's own colour. For the simulator's checks.
 bool emojiInfo(uint32_t cp, int textPx, int *w, int *h, bool *colour);
 
+// For the simulator's checks: one sum over every emoji picture as the panel draws it (at the stored size, or
+// scaled small), to hold against EMOJI_ART_SUM and EMOJI_SMALL_SUM in emoji_data.h. 0 if a picture won't draw.
+uint32_t emojiSumForTest(bool small);
+
 }  // namespace ui

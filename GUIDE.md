@@ -211,6 +211,8 @@ CHATTER and FEED show everything.
 
 ## 8. Troubleshooting
 
+More answers, to the questions people ask most, are in the [FAQ](FAQ.md).
+
 | Problem | What to try |
 |---|---|
 | The panel keeps restarting after install | Flashed at the wrong address. Erase, then flash the FULL file at `0x0`. |

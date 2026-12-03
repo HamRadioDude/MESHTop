@@ -1,4 +1,5 @@
 #include <map>
+#include <malloc.h>
 // Desktop simulator: runs the real UI + model in demo mode, scripted, and dumps 800x480 frames
 // (RGB565 raw) that tools/frames_to_png.py turns into PNGs.
 #include "core/aes128.h"
@@ -20,6 +21,7 @@
 #include "core/model.h"
 #include <deque>
 #include "lvgl.h"
+#include "ui/emoji_data.h"
 #include "ui/ui.h"
 #include "ui/ui_int.h"
 
@@ -1277,7 +1279,18 @@ int main(int argc, char **argv) {
     int w = 0, h = 0;
     bool col = false;
     check(ui::emojiInfo(0x1F44D, 16, &w, &h, &col) && col && h <= 18 && w <= 20, "emoji: thumbs up has a colour picture that fits a 16-pixel line");
-    check(ui::emojiInfo(0x1F44D, 12, &w, &h, &col) && col && h <= 15, "emoji: and a smaller one for 12 and 14 pixel text");
+    check(ui::emojiInfo(0x1F44D, 12, &w, &h, &col) && col && h <= 15 && h >= 12 && w <= 17 && w >= 10, "emoji: and a smaller one for 12 and 14 pixel text");
+    // The pictures are stored packed, at one size; the small size is scaled from it as it is drawn. The
+    // generator worked out, its own way, what every picture must come to: unpacked, and scaled small.
+    check(ui::emojiSumForTest(false) == EMOJI_ART_SUM, "emoji: all 1414 packed pictures unpack to exactly what the generator packed");
+    check(ui::emojiSumForTest(true) == EMOJI_SMALL_SUM, "emoji: all 1414 scale to the small size exactly as the generator worked out");
+    bool smallFits = true;
+    for (int i = 0; i < EMOJI_COUNT; i++) {
+      int sw = 0, sh = 0, bw = 0, bh = 0;
+      smallFits = smallFits && ui::emojiInfo(emoji_cps[i], 14, &sw, &sh, nullptr) && ui::emojiInfo(emoji_cps[i], 16, &bw, &bh, nullptr) && sw >= 1 && sh >= 1 &&
+                  sw <= bw && sh <= bh && sh <= EMOJI_SMALL_PX && bh <= EMOJI_PX;
+    }
+    check(smallFits, "emoji: every small picture fits a 15-pixel line and is no bigger than the stored one");
     check(ui::emojiInfo(0x2714, 16, &w, &h, &col) && !col, "emoji: the heavy tick is one ink, drawn in the text colour");
     check(!ui::emojiInfo(0x4E2D, 16, nullptr, nullptr, nullptr) && !ui::emojiInfo('A', 16, nullptr, nullptr, nullptr), "emoji: no picture for other characters");
     lv_font_glyph_dsc_t g;
@@ -1334,6 +1347,18 @@ int main(int argc, char **argv) {
     count(20 + 10, 60, 20 + 10 + 120, 120, yel, red);
     count(20 + 10 + 120, 60, 340, 120, yelOut, redOut);
     check(yel > 15 && yel < yelFull && yelOut == 0 && redOut == 0, "emoji: a picture cut by the edge of its box is drawn only inside it");
+    {  // drawn again and again, an emoji must not use up memory (the panel redraws lists with emoji all day)
+      lv_obj_set_pos(l, 4, 6);
+      lv_refr_now(nullptr);
+      long m0 = (long)mallinfo2().uordblks;
+      for (int i = 0; i < 3000; i++) {
+        lv_obj_invalidate(back);
+        lv_refr_now(nullptr);
+      }
+      long grown = (long)mallinfo2().uordblks - m0;
+      printf("emoji redraw test: %ld bytes more in use after 3000 redraws\n", grown);
+      check(grown < 2048, "emoji: drawing the same pictures 3000 times does not use up memory");
+    }
     lv_obj_delete(back);
 
     // text clean-up: emoji kept, their modifiers dropped, other undrawable characters still dropped

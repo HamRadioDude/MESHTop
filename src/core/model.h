@@ -212,6 +212,7 @@ class Model {
   void setMention(const std::string &key, const std::string &name, bool on);
   void setMyCards(std::vector<MyNodeCard> cards);  // from health API (or demo)
   void checkSilent();
+  size_t pathsKept() const { return recentPaths_.size() + hashCount_.size(); }  // for the [mem] log line and the tests
   void resetLive() {  // forget heard-times, packet rates and de-duplication (switching data source)
     recentPaths_.clear();
     hashCount_.clear();
@@ -246,8 +247,15 @@ class Model {
 
  private:
   void trimChats(const std::string &keep);
+  // Routes already drawn, so the same one isn't drawn again: each path (kept a minute), and how many per
+  // transmission (kept five minutes). Swept every 20 seconds (handlePacket).
+  struct HashSeen {
+    int count = 0;
+    int64_t at = 0;
+  };
   std::unordered_map<std::string, int64_t> recentPaths_;
-  std::unordered_map<std::string, int> hashCount_;
+  std::unordered_map<std::string, HashSeen> hashCount_;
+  int64_t pathsSweptAt_ = 0;
   std::unordered_map<std::string, int64_t> alertCooldown_;
   std::unordered_map<std::string, int64_t> myLastHeard_;
   std::unordered_map<std::string, bool> silentAlerted_;

@@ -9,20 +9,21 @@
 extern "C" {
 #endif
 
-#define EMOJI_COUNT 1414   // pictures per size
-#define EMOJI_SETS 2
+#define EMOJI_COUNT 1414
+#define EMOJI_PX 18        // the pictures are stored this high
+#define EMOJI_SMALL_PX 15  // and scaled to this for 12 and 14 pixel text
+#define EMOJI_DROP 3       // rows of a line that lie under the text baseline, at both sizes
 #define EMOJI_MAX_W 20
 #define EMOJI_MAX_H 18
+#define EMOJI_BACK_BITS 6  // the packing of the pixels: see tools/make_emoji.py
+#define EMOJI_RUN_BITS 3
+#define EMOJI_RUN_MIN 2
+#define EMOJI_ART_SUM 0x26B5A1D1u    // for the tests: every picture unpacked
+#define EMOJI_SMALL_SUM 0x247E2D6Bu  // and every picture scaled to the small size
 
-typedef struct {
-  uint8_t px;            // picture height: 15, 18
-  uint8_t drop;          // rows a full-height picture hangs below the text baseline
-  const uint32_t *ofs;   // EMOJI_COUNT + 1 offsets into blob, in the order of emoji_cps
-  const uint8_t *blob;   // see tools/make_emoji.py for the layout of one picture
-} emoji_set_t;
-
-extern const uint32_t emoji_cps[EMOJI_COUNT];   // the characters, sorted
-extern const emoji_set_t emoji_sets[EMOJI_SETS];
+extern const uint32_t emoji_cps[EMOJI_COUNT];      // the characters, in rising order
+extern const uint32_t emoji_ofs[EMOJI_COUNT + 1];  // where each one's picture starts in emoji_blob
+extern const uint8_t emoji_blob[];                 // see tools/make_emoji.py for the layout of one picture
 
 #ifdef __cplusplus
 }

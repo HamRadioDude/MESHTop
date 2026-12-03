@@ -2,6 +2,135 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## 3.1.40 (CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+- **New: CARTO for the day map too.** With a CARTO key, tick "Use CARTO for the day map too" on the settings
+  page and the day map is CARTO's light map instead of OpenStreetMap. It works like the night map: tiles are
+  downloaded as you look, saved on the card (in their own folder) and the card's own tile is shown meanwhile.
+  Off by default.
+- **The log now says when a square shows a stand-in** and the panel asks for CARTO's own tile, and why if it
+  could not be fetched. A log of 3.1.39 showed three stand-ins that were never replaced, with nothing in the
+  log to say why. That is not solved yet: see the known problems in the release notes.
+- Everything in 3.1.39 is included.
+
+## 3.1.39 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+A log of 3.1.38 starting up with a CARTO key: the night map did become CARTO's everywhere, but only after two
+and a half minutes, with empty squares until then, because tile downloads waited for the whole start-up burst
+(node list, health, channels). And a square filled from the card while Wi-Fi was still connecting, or while
+memory was short, kept the other map's colours.
+- **With a CARTO key, no square waits empty any more.** If the card has any tile for a square, it is shown at
+  once as a stand-in, and CARTO's own tile is fetched in the background, saved on the card and swapped in.
+  The map keeps asking (after 2 seconds, 30 seconds, then 1, 2, 4 and 8 minutes, then every 10) until it has
+  it. So a square that had to make do (Wi-Fi not up yet, memory short, a failed download) is put right by
+  itself.
+- **Map tiles now download in between the start-up downloads:** two after each page of the node list and one
+  after each saved node's health, instead of after all of them. This helps OpenStreetMap tiles from the
+  internet just the same.
+- **What you see:** the first time an area is shown with a key set, the map is complete at once in the panel's
+  own colours and turns black and grey square by square, in about half a minute. After that CARTO's tiles come
+  from the card straight away.
+- For developers: the rules are in `src/core/tilemem.h` (`TileAsk`, stand-ins and upgrades), and
+  `sim/test_model.cpp` plays all 64 combinations of key, Wi-Fi and what the card holds through them.
+- Everything in 3.1.38 is included.
+
+## 3.1.38 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+- **With a CARTO key, the night map is now CARTO's everywhere.** Until now any tile on the memory card won
+  over CARTO. The panel saves every tile it downloads, so wherever the map had been looked at before the key
+  was entered, the panel's own darkened OpenStreetMap tiles showed instead: half the map black and grey, half
+  in colour. Now CARTO's tile is used: from the card if the panel saved it earlier, otherwise downloaded and
+  saved. The card's other maps (map packs, saved OpenStreetMap tiles) only fill in where CARTO's tile can't
+  be had: no Wi-Fi, memory short, a wrong key, a failed download.
+- **What to expect:** the first time an area is shown with a key set, its tiles come from CARTO over the
+  internet, so squares stay empty for a moment where the card used to fill them at once. After that they come
+  from the card.
+- **A changed key takes effect at once.** Before, the map kept the tiles it had drawn from the old source until
+  a restart, or until they dropped out of memory.
+- The settings page now says what the key does: CARTO's night map is black with grey roads; without a key the
+  night map is the panel's own, in colour.
+- Without a key nothing changes: the memory card first, then the internet.
+- For developers: the rules are in `src/core/tilemem.h` (`TileAsk`), and `sim/test_model.cpp` plays all 64
+  combinations of key, Wi-Fi and what the card holds through them.
+- Everything in 3.1.37 is included.
+
+## 3.1.37 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+A log from a real panel on 3.1.35: after the Radius setting was changed, internal memory fell to 868 bytes and
+seven allocations failed. The node list failed to load three times in a row and was given up, and map tile
+downloads were held back for three minutes. PSRAM had about 900 KB free the whole time.
+- **32 KB of internal memory is now kept for the parts that can use nothing else.** Encryption for secure
+  connections needs a 1,600-byte buffer of internal memory for every piece of data, and when one could not
+  be had the connection was dropped (`esp-aes: Failed to allocate memory`, first seen in 3.1.14). Wi-Fi's
+  receive buffers are the other such part. Everything else now goes to PSRAM once the rest of the internal
+  memory is used up, which it could always do. This is ESP-IDF's own default; the Arduino framework switches
+  it off.
+- The log line for a failed allocation now says `internal, for DMA` instead of `any` for such a request.
+- Everything in 3.1.36 is included. 3.1.36 was never run on a panel.
+- Not changed: a settings change still reloads everything at once, like a start-up. With the change above
+  that should no longer do harm. If a log shows otherwise, the reload will be spread out.
+- Tried and not possible: doing the encryption in software, which needs no such buffer at all. The way this
+  project is built replaces most of the framework's libraries but not its encryption library.
+
+## 3.1.36, and 4.0.0-alpha11 for the ESP32-P4 panels (test builds)
+The first log of 3.1.35 from a real panel: the tiles no longer loop, and free PSRAM with 15 map tiles is about
+1,000 KB after start-up (3.1.34: 310 to 430 KB). That log also showed two things, dealt with here.
+- **Fixed: a map tile could still go black for a moment now and then.** An old rule counted a map that had not
+  been redrawn for a minute as hidden, and a map that is showing often has no reason to redraw. With under
+  800 KB free, one of its tiles was then let go and was black at the next redraw until it had been loaded
+  again (in the log: `tiles 15` became `tiles 14` with the map up). Now the map only counts as hidden when
+  another tab has been up for a minute.
+- **Less PSRAM used while the mesh is busy.** The lists that stop the same route from being drawn twice were
+  only swept when 1,500 paths had piled up, which takes about a quarter of an hour on a busy mesh and holds
+  roughly 250 KB by then. They are now swept every 20 seconds: a path is kept for a minute, and the count of
+  paths per transmission for five. This is the likely cause of free PSRAM sliding by 250 KB in the first
+  quarter of an hour of that log; the `[mem]` line now shows `paths kept N` so the next log can confirm it.
+- For developers: `sim/test_model.cpp` now also plays a quiet map (redrawn every two minutes while memory
+  shrinks) and a map hidden behind another tab, 4,956 cases in all, and checks that the route lists stay
+  small over half an hour of heavy traffic while repeats are still left out.
+
+## 3.1.35, and 4.0.0-alpha10 for the ESP32-P4 panels (test builds)
+- **Fixed: map tiles going black in turn and coming back, for ever** (3.1.32 to 3.1.34 on the CrowPanel 7").
+  It had two causes, and both are dealt with.
+- **Cause 1, memory: the emoji pictures were taking 832 KB of PSRAM.** The 3.1.32 notes said they "take next to
+  no memory". That was wrong for this panel. It runs with its program and constant data copied into PSRAM
+  when it starts (the cure for the drifting picture), so the emoji tables came out of the same 8 MB the map
+  uses, and a map view of 15 tiles was left with under 400 KB. Now one size is stored instead of two, and it
+  is packed: 332 KB of tables instead of 820 KB, which gives PSRAMBACK of PSRAM back.
+- **Cause 2, the rule that frees map tiles when memory is short.** A tile was loaded whenever 400 KB was free,
+  and anything under 400 KB counted as an emergency in which tiles on the screen were let go. So with a little
+  under 400 KB free once the screen's tiles were in, four of them were thrown out, loaded again, thrown out
+  again, once a second. Now a tile on the screen is only let go when memory is really short (under 200 KB on
+  two checks a second apart, or under 100 KB on one), and never as a result of loading tiles.
+- **Moving the map with memory tight no longer leaves black tiles for a minute.** The tiles that left the
+  screen are let go first and the new ones asked for after that. Before, the new ones were asked for first,
+  refused for lack of room and not asked for again for a minute.
+- **What looks different:** emoji in 12 and 14 pixel text (names in the lists, map labels, chips) are now
+  scaled down from the larger pictures as they are drawn, and are a touch softer. Emoji in 16 pixel text and
+  up (chat messages, the emoji keyboard) are the same pictures as before, pixel for pixel.
+- The log line `[mem] PSRAM low (...): map tile cache cut from 15 to 11` is gone. If the panel ever has to let
+  go of tiles it is showing, it says `[mem] PSRAM very low (...): the map let go of N tiles it was showing`.
+- For developers: the tile rules are now in `src/core/tilemem.h`, and `sim/test_model.cpp` plays them through
+  for 826 amounts of free memory (left alone, with the map moved, with a short and a long dip in memory). The
+  test fails on both earlier versions of the rules. `tools/make_emoji.py` packs the pictures and writes two
+  check sums; the simulator checks the panel's unpacking and scaling against them for all 1,414 pictures
+  (93 checks in all, at 800 x 480 and at 1024 x 600).
+- 4.0.0-alpha10 is the first P4 build since alpha9: it has the 14 KB screen stack and 12 KB network stack of
+  3.1.34 as well as everything above. The P4 panels have 32 MB of PSRAM and never had the tile problem.
+
+## 3.1.34 (test build, CrowPanel 7" only; no P4 build was made of it)
+- **Fixed the crash in 3.1.32** (folding the traffic list on the map, about one time in ten). The screen task's
+  stack was too small once emoji were being drawn: 3.1.33 measured 9.9 KB in use against the 8 KB it used to
+  have, so it ran over and damaged the memory next to it. It now has 14 KB.
+- **More free memory at start-up.** The network task had 20 KB of stack and never used more than 6.2 KB; it now
+  has 12 KB. That more than pays for the screen task's increase, so the panel has about 2 KB more internal
+  memory than 3.1.32. (3.1.33 had 4 KB less, and more of the health downloads failed at start-up.)
+- The `[mem]` log line keeps its `stack left` readings.
+
+## 3.1.33, and 4.0.0-alpha9 for the ESP32-P4 panels (test builds)
+- **3.1.32 crashed once on a real panel** when the traffic list on the map was folded: the panel died while
+  waiting to save that setting, inside FreeRTOS's own list code, which points at memory damaged earlier. One
+  known cause of exactly that crash is a task's stack running over, and drawing emoji uses more of the screen
+  task's stack than drawing letters. Not proven. This build gives the screen task 12 KB of stack instead of
+  8 KB, and the `[mem]` log line now ends with how much stack each task has left at its worst, so the next
+  log settles it either way.
+
 ## 3.1.32, and 4.0.0-alpha8 for the ESP32-P4 panels (test builds)
 Emoji in colour, to read and to send.
 - **Emoji in messages are shown.** Until now they were left out: "On my way" with a thumbs up read "On my
@@ -20,7 +149,8 @@ Emoji in colour, to read and to send.
   letters nor emoji are still left out.
 - The pictures are Google's Noto Color Emoji (SIL Open Font License 1.1, see `licenses/NotoColorEmoji-OFL.txt`),
   scaled to two sizes and stored in 16 colours each by the new `tools/make_emoji.py`. They add 0.8 MB to the
-  firmware and are read straight from flash, so they take next to no memory.
+  firmware and are read straight from flash, so they take next to no memory. (Wrong for the CrowPanel 7":
+  there they took 832 KB of PSRAM. See 3.1.35.)
 - **No more boxes on FEED's second line,** in alert text or on the watch chips of the Find screen (places the
   3.1.29 clean-up had missed).
 - Fixed: after the day/night theme switched, an open chat jumped back to the oldest message shown.

@@ -82,10 +82,14 @@ Nothing is broken. The map can come from three places, and each looks different:
 - **A map pack on your memory card**, which the pack maker draws in its own, simpler style.
 
 The panel looks on the memory card first and goes to the internet only for what the card doesn't have. So a map
-pack shows as a block next to internet tiles, and with a CARTO key you see CARTO only where the card has
-nothing saved. For one look everywhere:
-- **Panel with Wi-Fi:** use no map pack and no CARTO key.
+pack shows as a block next to internet tiles. For one look everywhere:
+- **Panel with Wi-Fi:** use no map pack.
 - **Panel without internet:** make the map pack big enough for everything you look at.
+
+**With a CARTO key, up to 3.1.32:** CARTO only showed where the card had nothing saved, which gave a night map
+that was half black and half coloured. On those versions, clear the key for one look everywhere. In later
+releases a CARTO key wins wherever CARTO can be reached: a new area starts in the panel's own colours and turns
+black and grey in the first half minute, while CARTO's tiles download.
 
 ### Do I need a memory card or a map pack?
 No. With Wi-Fi, the map comes from the internet as you look around. With a card in, the panel saves those
@@ -93,7 +97,8 @@ tiles, so places you have looked at keep working offline. A map pack is for a pa
 
 ### What is the CARTO key for?
 It is optional. With a key, the night map uses CARTO's dark style (black with grey roads) instead of the
-panel's own darkened, coloured map. If you are not sure you want that, leave the field empty.
+panel's own darkened, coloured map. The panel downloads CARTO's tiles as you look and saves them on the card.
+If you are not sure you want that look, leave the field empty.
 
 ### The panel says "no card found"
 Set the two switches on the back of the panel: the first to **1 1**, the second to **1 0**. The card must be

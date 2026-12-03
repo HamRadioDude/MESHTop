@@ -68,6 +68,8 @@ struct Event {
   uint32_t gen = 0;
   std::string style;
   uint16_t *pix = nullptr;  // EV_TILE: 256x256 RGB565 (heap, owned by the receiver)
+  bool standIn = false;     // EV_TILE: another map's tile where CARTO's is wanted (core/tilemem.h)
+  bool upgrade = false;     // EV_TILE: the answer to an upgrade request
   store::DeviceCfg cfg;
   std::vector<WifiNet> wifi;
   std::string blob;
@@ -88,6 +90,7 @@ struct Req {
   uint32_t gen = 0;
   std::string style;
   bool sdTried = false;  // the card worker already looked for this tile: download it, don't look again
+  bool upgrade = false;  // the map shows a stand-in for this tile: fetch CARTO's own, and say nothing if that fails (core/tilemem.h)
   store::DeviceCfg cfg;
 };
 
@@ -97,7 +100,8 @@ void request(Req *r);  // UI thread
 void post(Event *e);   // network task
 // ESP32-P4 panels: the Wi-Fi/Bluetooth chip (ESP32-C6) and its firmware. "" when nothing needs doing.
 std::string chipNote();
-void dropTiles();      // forget queued tile requests (view changed)
+void dropTiles();
+void cartoKeySet(bool has, bool day);  // settings changed: say so before the map asks for tiles again (the network task follows)      // forget queued tile requests (view changed)
 // Map tile pictures (256 x 256 RGB565, 128 KB each). A handed-back buffer is kept for the next tile (up to 2
 // spare) instead of going back to PSRAM, so a day of map use doesn't break PSRAM into small pieces.
 uint16_t *tilePixTake();

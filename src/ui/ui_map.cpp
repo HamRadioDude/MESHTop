@@ -805,6 +805,7 @@ void mapResetObjects() {
 }
 
 void mapMarkDirty() { baseDirty = true; }
+bool mapOnScreen() { return visible; }
 uint32_t mapRedrawMaxMs() {
   uint32_t m = bakeMaxMs;
   bakeMaxMs = 0;

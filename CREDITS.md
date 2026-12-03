@@ -43,7 +43,7 @@ Helped and not listed here, or listed and would rather not be? Open an issue or 
 
 | Artwork | Licence | How MESHtop uses it |
 |---|---|---|
-| [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) (Google), font version 2.047 | SIL Open Font License 1.1, in `licenses/NotoColorEmoji-OFL.txt` | The colour emoji. `tools/make_emoji.py` scales each picture to 15 and 18 pixels and stores it in up to 16 colours in `src/ui/emoji_data.c`. That file is a modified version of the font's pictures, so it stays under the OFL and is **not** covered by MESHtop's MIT licence. The drawing code (`src/ui/emoji_font.cpp`) and the tool are our own. "Noto" is a trademark of Google. |
+| [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) (Google), font version 2.047 | SIL Open Font License 1.1, in `licenses/NotoColorEmoji-OFL.txt` | The colour emoji. `tools/make_emoji.py` scales each picture to 18 pixels and stores it, packed, in up to 16 colours in `src/ui/emoji_data.c`; the panel scales it to 15 pixels for small text. That file is a modified version of the font's pictures, so it stays under the OFL and is **not** covered by MESHtop's MIT licence. The drawing code (`src/ui/emoji_font.cpp`) and the tool are our own. "Noto" is a trademark of Google. |
 
 ## Data and services
 

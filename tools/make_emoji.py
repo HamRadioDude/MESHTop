@@ -7,16 +7,24 @@ The font is at https://github.com/googlefonts/noto-emoji (fonts/NotoColorEmoji.t
 SIL Open Font License 1.1 (see licenses/NotoColorEmoji-OFL.txt). Needs Pillow and fontTools.
 
 Writes
-    src/ui/emoji_data.c    the pictures, two sizes
+    src/ui/emoji_data.c    the pictures, 18 pixels high, packed
     src/ui/emoji_data.h
     src/core/emoji_ranges.h    which characters have a picture (used when text is prepared for the screen)
+
+One size is stored. For 12 and 14 pixel text the panel scales a picture down to 15 pixels as it draws it
+(small_picture() below is that arithmetic, and src/ui/emoji_font.cpp has the same). Why not two sizes, and why
+packed: the CrowPanel 7" (ESP32-S3) runs with its program and constant data copied into PSRAM, so every byte of
+these tables is PSRAM the map and the chats cannot use. Two unpacked sizes took 832 KB of the panel's 8 MB.
 
 How one emoji is stored (src/ui/emoji_font.cpp reads this):
     byte 0  width in pixels          byte 1  height in pixels
     byte 2  rows from the text baseline up to the picture's bottom edge (signed; negative = hangs below)
     byte 3  number of colours, 1..16; 0 means "one ink": drawn in the colour of the text around it
     then    that many colours, RGB565, low byte first
-    then    width x height bytes: transparency (0..15) in the high half, colour number in the low half
+    then    the pixels, packed. Unpacked they are width x height bytes: transparency (0..15) in the high half,
+            colour number in the low half. Packed (pack() below) they are a stream of bits, first bit of a byte
+            first: a 1 and 8 bits is one byte as it is; a 0, 6 bits (how far back, less 1) and 3 bits (how
+            many, less 2) repeats bytes already written. Nothing is lost.
 
 Options
     --sheet FILE    also save a picture of every emoji at both sizes, to look the result over
@@ -26,7 +34,9 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 from fontTools.ttLib import TTFont
 
-SIZES = [(15, 3), (18, 3)]   # (picture height in pixels, rows below the baseline): for 12/14 px text, and for 16 px and up
+INK, DROP = 18, 3            # stored: picture height in pixels, and rows below the text baseline. For 16 px text and up
+SMALL = 15                   # 12 and 14 px text: the panel scales the stored picture to this height
+BACK_BITS, RUN_BITS, RUN_MIN = 6, 3, 2   # the packing: see pack()
 COLORS = 16                  # per emoji
 PPEM = 109                   # the size of the pictures inside the font: a 136 x 128 cell
 CELL_W, CELL_H = 136, 128
@@ -123,7 +133,11 @@ def make_glyph(src, cp, ink, drop):
     rec = bytearray([g['w'], g['h'], g['ofs_y'] & 0xFF, len(cols)])
     for c in cols:
         rec += bytes([c & 0xFF, c >> 8])
-    g['rec'] = bytes(rec) + g['body']
+    packed = pack(g['body'])
+    if unpack(packed, len(g['body'])) != g['body']:
+        sys.exit('U+%X: the packed picture does not unpack to the original' % cp)
+    g['rec_head'] = bytes(rec)
+    g['rec'] = g['rec_head'] + packed
     return g
 
 
@@ -143,6 +157,136 @@ def preview_rgba(g, fg=(230, 237, 243)):
     return im
 
 
+class Bits:
+    def __init__(self):
+        self.out, self.acc, self.n = bytearray(), 0, 0
+
+    def put(self, value, bits):
+        for i in range(bits - 1, -1, -1):
+            self.acc = (self.acc << 1) | ((value >> i) & 1)
+            self.n += 1
+            if self.n == 8:
+                self.out.append(self.acc)
+                self.acc = self.n = 0
+
+    def done(self):
+        if self.n:
+            self.out.append(self.acc << (8 - self.n))
+        return bytes(self.out)
+
+
+def pack(body):
+    """Pixels of one picture, packed: the longest repeat of earlier bytes wherever there is one, else the byte."""
+    w, i, n = Bits(), 0, len(body)
+    far, longest = 1 << BACK_BITS, (1 << RUN_BITS) - 1 + RUN_MIN
+    while i < n:
+        best = back = 0
+        for o in range(1, min(i, far) + 1):
+            run = 0
+            while i + run < n and run < longest and body[i + run - o] == body[i + run]:
+                run += 1
+            if run > best:
+                best, back = run, o
+        if best >= RUN_MIN:
+            w.put(0, 1)
+            w.put(back - 1, BACK_BITS)
+            w.put(best - RUN_MIN, RUN_BITS)
+            i += best
+        else:
+            w.put(1, 1)
+            w.put(body[i], 8)
+            i += 1
+    return w.done()
+
+
+def unpack(packed, n):
+    """What the panel does with pack()'s output (unpack() in src/ui/emoji_font.cpp). None if it is damaged."""
+    out, pos, acc, bits = bytearray(), 0, 0, 0
+
+    def take(k):
+        nonlocal pos, acc, bits
+        while bits < k:
+            if pos >= len(packed):
+                return None
+            acc = (acc << 8) | packed[pos]
+            pos += 1
+            bits += 8
+        bits -= k
+        return (acc >> bits) & ((1 << k) - 1)
+    while len(out) < n:
+        flag = take(1)
+        if flag is None:
+            return None
+        if flag:
+            v = take(8)
+            if v is None:
+                return None
+            out.append(v)
+        else:
+            back, run = take(BACK_BITS), take(RUN_BITS)
+            if back is None or run is None:
+                return None
+            back, run = back + 1, run + RUN_MIN
+            if back > len(out) or len(out) + run > n:
+                return None
+            for _ in range(run):
+                out.append(out[-back])
+    return bytes(out)
+
+
+def rgb_of(c565):
+    return (((c565 >> 11) << 3) | (c565 >> 13), (((c565 >> 5) & 63) << 2) | ((c565 >> 9) & 3), ((c565 & 31) << 3) | ((c565 >> 2) & 7))
+
+
+def small_picture(g):
+    """The stored picture scaled to SMALL pixels high, the way the panel does it: every new pixel is the
+    average of the old pixels under it, weighted by how much of each it covers. Returns (width, height,
+    rows from the baseline, pixels) with a pixel as (r, g, b, a), or (a,) for a one-ink picture."""
+    import math
+    k = math.gcd(SMALL, INK)
+    N, D = SMALL // k, INK // k
+    w, h = g['w'], g['h']
+    y1 = INK - (g['ofs_y'] + DROP)   # the picture's rows within its line of INK rows
+    y0 = y1 - h
+    j0, j1 = (y0 * N) // D, (y1 * N + D - 1) // D
+    nw = (w * N + D - 1) // D
+    rgb = [rgb_of(c) for c in g['cols']]
+    out = []
+    for j in range(j0, j1):
+        for i in range(nw):
+            sa = sr = sg = sb = 0
+            for yy in range((D * j) // N, (D * j + D - 1) // N + 1):
+                wy = min(D * j + D, N * yy + N) - max(D * j, N * yy)
+                if wy <= 0 or yy < y0 or yy >= y1:
+                    continue
+                for xx in range((D * i) // N, (D * i + D - 1) // N + 1):
+                    wx = min(D * i + D, N * xx + N) - max(D * i, N * xx)
+                    if wx <= 0 or xx >= w:
+                        continue
+                    v = g['body'][(yy - y0) * w + xx]
+                    weight = wx * wy * ((v >> 4) * 17)
+                    sa += weight
+                    if rgb and weight:
+                        c = rgb[v & 15]
+                        sr += c[0] * weight
+                        sg += c[1] * weight
+                        sb += c[2] * weight
+            a = (sa + D * D // 2) // (D * D)
+            if not rgb:
+                out.append((a,))
+            elif sa:
+                out.append((sr // sa, sg // sa, sb // sa, a))
+            else:
+                out.append((0, 0, 0, 0))
+    return nw, j1 - j0, -DROP + (SMALL - j1), out
+
+
+def fnv(h, data):
+    for b in data:
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    return h
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     if not args:
@@ -153,63 +297,69 @@ def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = Source(args[0])
     cps = [cp for cp in sorted(src.cmap) if cp >= 0xA0 and not invisible(cp) and not private_use(cp)]
-    sets = []
-    for ink, drop in SIZES:
-        glyphs = {}
-        for cp in cps:
-            g = make_glyph(src, cp, ink, drop)
-            if g:
-                glyphs[cp] = g
-        sets.append(glyphs)
-    cps = [cp for cp in cps if all(cp in s for s in sets)]
+    glyphs = {}
+    for cp in cps:
+        g = make_glyph(src, cp, INK, DROP)
+        if g:
+            glyphs[cp] = g
+    cps = [cp for cp in cps if cp in glyphs]
 
     missing = sorted(ONE_INK - set(cps))
     if missing:
         sys.exit('ONE_INK lists characters this font does not have: ' + ' '.join('%X' % c for c in missing))
 
     # ---- src/ui/emoji_data.h / .c
-    max_w = max(g['w'] for s in sets for g in s.values())
-    max_h = max(g['h'] for s in sets for g in s.values())
+    max_w = max(g['w'] for g in glyphs.values())
+    max_h = max(g['h'] for g in glyphs.values())
     made = '// Generated by tools/make_emoji.py from Noto Color Emoji (%s). Do not edit.\n' % src.version
     head = (made + '// The pictures: %s Under the SIL Open Font License 1.1, see licenses/NotoColorEmoji-OFL.txt.\n'
             '// This file is a modified version of that font\'s pictures and stays under that licence, not under\n'
             '// MESHtop\'s MIT licence.\n' % (src.copyright.rstrip('.') + '.'))
+    # Two sums the tests check the panel's code against: every picture unpacked, and every picture scaled small.
+    art = small = 2166136261
+    for cp in cps:
+        g = glyphs[cp]
+        art = fnv(art, g['rec_head'] + g['body'])
+        nw, nh, oy, px = small_picture(g)
+        small = fnv(small, bytes([nw, nh, oy & 0xFF, 0 if g['one_ink'] else 1]))
+        for q in px:
+            small = fnv(small, bytes(q) if len(q) == 1 else bytes([q[2], q[1], q[0], q[3]]))
     h = [head, '#pragma once', '#include <stdint.h>', '#ifdef __cplusplus', 'extern "C" {', '#endif', '',
-         '#define EMOJI_COUNT %d   // pictures per size' % len(cps),
-         '#define EMOJI_SETS %d' % len(SIZES),
-         '#define EMOJI_MAX_W %d' % max_w, '#define EMOJI_MAX_H %d' % max_h, '',
-         'typedef struct {',
-         '  uint8_t px;            // picture height: %s' % ', '.join(str(s[0]) for s in SIZES),
-         '  uint8_t drop;          // rows a full-height picture hangs below the text baseline',
-         '  const uint32_t *ofs;   // EMOJI_COUNT + 1 offsets into blob, in the order of emoji_cps',
-         '  const uint8_t *blob;   // see tools/make_emoji.py for the layout of one picture',
-         '} emoji_set_t;', '',
-         'extern const uint32_t emoji_cps[EMOJI_COUNT];   // the characters, sorted',
-         'extern const emoji_set_t emoji_sets[EMOJI_SETS];', '',
+         '#define EMOJI_COUNT %d' % len(cps),
+         '#define EMOJI_PX %d        // the pictures are stored this high' % INK,
+         '#define EMOJI_SMALL_PX %d  // and scaled to this for 12 and 14 pixel text' % SMALL,
+         '#define EMOJI_DROP %d       // rows of a line that lie under the text baseline, at both sizes' % DROP,
+         '#define EMOJI_MAX_W %d' % max_w,
+         '#define EMOJI_MAX_H %d' % max_h,
+         '#define EMOJI_BACK_BITS %d  // the packing of the pixels: see tools/make_emoji.py' % BACK_BITS,
+         '#define EMOJI_RUN_BITS %d' % RUN_BITS,
+         '#define EMOJI_RUN_MIN %d' % RUN_MIN,
+         '#define EMOJI_ART_SUM 0x%08Xu    // for the tests: every picture unpacked' % art,
+         '#define EMOJI_SMALL_SUM 0x%08Xu  // and every picture scaled to the small size' % small,
+         '',
+         'extern const uint32_t emoji_cps[EMOJI_COUNT];      // the characters, in rising order',
+         'extern const uint32_t emoji_ofs[EMOJI_COUNT + 1];  // where each one\'s picture starts in emoji_blob',
+         'extern const uint8_t emoji_blob[];                 // see tools/make_emoji.py for the layout of one picture',
+         '',
          '#ifdef __cplusplus', '}', '#endif', '']
     with open(os.path.join(root, 'src/ui/emoji_data.h'), 'w') as f:
         f.write('\n'.join(h))
     c = [head, '#include "emoji_data.h"', '', c_array('emoji_cps', 'uint32_t', cps, 12, '0x%X'), '']
-    total = 0
-    for (ink, drop), glyphs in zip(SIZES, sets):
-        blob = bytearray()
-        ofs = []
-        for cp in cps:
-            ofs.append(len(blob))
-            blob += glyphs[cp]['rec']
+    blob = bytearray()
+    ofs = []
+    plain = 0
+    for cp in cps:
         ofs.append(len(blob))
-        total += len(blob) + 4 * len(ofs)
-        c.append('static ' + c_array('emoji%d_ofs' % ink, 'uint32_t', ofs, 16))
-        c.append('static ' + c_array('emoji%d_blob' % ink, 'uint8_t', blob, 40))
-        c.append('')
-        print('%d px: %d emoji, %d bytes' % (ink, len(cps), len(blob) + 4 * len(ofs)))
-    c.append('const emoji_set_t emoji_sets[EMOJI_SETS] = {')
-    for ink, drop in SIZES:
-        c.append('  {%d, %d, emoji%d_ofs, emoji%d_blob},' % (ink, drop, ink, ink))
-    c.append('};\n')
+        blob += glyphs[cp]['rec']
+        plain += len(glyphs[cp]['rec_head']) + len(glyphs[cp]['body'])
+    ofs.append(len(blob))
+    total = len(blob) + 4 * len(ofs)
+    c.append(c_array('emoji_ofs', 'uint32_t', ofs, 16))
+    c.append(c_array('emoji_blob', 'uint8_t', blob, 40))
+    c.append('')
+    print('%d emoji at %d px: %d bytes packed (%d unpacked)' % (len(cps), INK, len(blob), plain))
     with open(os.path.join(root, 'src/ui/emoji_data.c'), 'w') as f:
         f.write('\n'.join(c))
-    total += 4 * len(cps)
 
     # ---- src/core/emoji_ranges.h
     ranges = []
@@ -241,23 +391,25 @@ def main():
           '}', '', '}  // namespace st', '']
     with open(os.path.join(root, 'src/core/emoji_ranges.h'), 'w') as f:
         f.write('\n'.join(r))
-    print('%d emoji in %d ranges, %d bytes of tables in all, largest picture %d x %d' % (len(cps), len(ranges), total, max_w, max_h))
+    print('%d emoji in %d ranges, %d bytes of tables in all, largest picture %d x %d' % (len(cps), len(ranges), total + 4 * len(cps), max_w, max_h))
 
     if sheet:
         cols_n, cw, ch = 48, 26, 24
         rows_n = (len(cps) + cols_n - 1) // cols_n
         im = Image.new('RGB', (cols_n * cw + 8, 2 * (rows_n * ch + 16)), (15, 21, 29))
-        for si, glyphs in enumerate(sets):
-            top = si * (rows_n * ch + 16) + 8
-            for n, cp in enumerate(cps):
-                g = glyphs[cp]
-                p = preview_rgba(g)
-                x = 4 + (n % cols_n) * cw + (cw - g['w']) // 2
-                y = top + (n // cols_n) * ch + (SIZES[si][0] - g['h'] - (g['ofs_y'] + SIZES[si][1]))
-                im.paste(p, (x, y), p)
+        fg = (230, 237, 243)
+        for n, cp in enumerate(cps):
+            g = glyphs[cp]
+            p = preview_rgba(g)
+            x = 4 + (n % cols_n) * cw
+            y = 8 + (n // cols_n) * ch
+            im.paste(p, (x + (cw - g['w']) // 2, y + (INK - g['h'] - (g['ofs_y'] + DROP))), p)
+            nw, nh, oy, px = small_picture(g)
+            sp = Image.new('RGBA', (nw, nh))
+            sp.putdata([(fg + q) if len(q) == 1 else q for q in px])
+            im.paste(sp, (x + (cw - nw) // 2, y + rows_n * ch + 16 + (SMALL - nh - (oy + DROP))), sp)
         im.save(sheet)
         print('sheet:', sheet, im.size)
-
 
 if __name__ == '__main__':
     main()

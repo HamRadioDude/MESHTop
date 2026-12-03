@@ -336,14 +336,20 @@ void Model::handlePacket(const PacketIn &p) {
   for (auto &pt : pts) pathKey += pt.key.substr(0, 6) + ">";
   if (recentPaths_.count(pathKey)) return;
   recentPaths_[pathKey] = now;
-  if (recentPaths_.size() > 1500) {
-    for (auto it = recentPaths_.begin(); it != recentPaths_.end();)
-      it = (now - it->second > 60000) ? recentPaths_.erase(it) : std::next(it);
-    hashCount_.clear();
+  // A path only matters for a minute and a transmission's count for five (a late repeat still gets no second
+  // line in FEED), so sweep both lists every 20 seconds. Until 3.1.35 they were swept when 1,500 paths had
+  // piled up: on a busy mesh that took a quarter of an hour and about 250 KB of PSRAM, which then came back
+  // all at once (the slow slide in free PSRAM in the [mem] log lines).
+  if (now - pathsSweptAt_ > 20000 || now < pathsSweptAt_ || recentPaths_.size() > 1500) {
+    pathsSweptAt_ = now;
+    auto old = [&](int64_t at, int64_t keep) { return now - at > keep || at > now; };  // at > now: the clock was set back
+    for (auto it = recentPaths_.begin(); it != recentPaths_.end();) it = old(it->second, 60000) ? recentPaths_.erase(it) : std::next(it);
+    for (auto it = hashCount_.begin(); it != hashCount_.end();) it = old(it->second.at, 300000) ? hashCount_.erase(it) : std::next(it);
   }
-  int &seen = hashCount_[p.hash];
-  seen++;
-  if (!p.hash.empty() && seen > 6) return;
+  HashSeen &seen = hashCount_[p.hash];
+  seen.count++;
+  seen.at = now;
+  if (!p.hash.empty() && seen.count > 6) return;
 
   if (now - budgetAt_ >= 1000) {
     budgetAt_ = now;
@@ -375,7 +381,7 @@ void Model::handlePacket(const PacketIn &p) {
   r.obs = p.observerName.substr(0, 30);
   for (auto &pt : pts)
     if (isMine(pt.key)) r.mine = true;
-  r.feed = seen <= 1;
+  r.feed = seen.count <= 1;
   r.ts = now;
   if (r.feed) {
     feed.insert(feed.begin(), r);

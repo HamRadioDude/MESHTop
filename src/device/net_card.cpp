@@ -325,8 +325,7 @@ class MemStream : public Stream {
 // PSRAM a decode needs on top of its shared buffer: the PNG decoder's own 256 KB picture and the 128 KB result.
 // Below this, tiles wait (and get asked for again) instead of the panel running out. (3.1.14 waited below
 // 640 KB, but after a day the panel normally sits at 550-700 KB free, so the map stopped loading.)
-using lim::TILE_MIN_PSRAM;
-static bool psramLow() { return heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < TILE_MIN_PSRAM; }
+static bool psramLow() { return !st::tileAdmit(heap_caps_get_free_size(MALLOC_CAP_SPIRAM), lim::TILE_LIMITS); }
 
 static std::mutex pixMtx;
 static std::vector<uint16_t *> pixSpare;
@@ -432,18 +431,25 @@ static bool sdTile(int z, int x, int y, std::vector<uint8_t> &out, const char *&
   return false;
 }
 
+std::atomic<bool> cartoDay{false};
+// Does this map style come from CARTO when a key is set? The night map always, the day map if asked for.
+static bool cartoStyle(const std::string &style) { return style == "dark" || (style == "light" && cartoDay); }
+static const char *cartoDir(const std::string &style) { return style == "dark" ? "carto" : "cartolight"; }
 std::atomic<bool> hasCarto{false};  // a CARTO key is set (cfg belongs to the network task)
 
-// A tile from the card for this request: CARTO's own saved dark tiles first (when a key is set), then the
-// packs and folders. invert: the tile is a normal light map that must be darkened for night.
+// A tile from the card for this request. With a CARTO key and the night map: CARTO's own tile, if the panel
+// saved it earlier; otherwise the card's other maps (packs and folders), which the map then treats as a
+// stand-in (core/tilemem.h). invert: the tile is a normal light map that must be darkened for night.
 static bool cardTile(const Req &r, std::vector<uint8_t> &png, const char *&from, bool &invert) {
-  bool dark = r.style == "dark";
-  if (dark && hasCarto && sdRead(tilePath("carto", r.z, r.x, r.y), png)) {
+  st::TileAsk ask = {cartoStyle(r.style), hasCarto.load(), r.upgrade};
+  if (st::tileWantsCarto(ask) && sdRead(tilePath(cartoDir(r.style), r.z, r.x, r.y), png)) {
     from = "SD (CARTO)";
     invert = false;
     return true;
   }
-  invert = dark;
+  png.clear();
+  if (!st::tileCardOthers(ask)) return false;  // an upgrade: only CARTO's own tile will do
+  invert = r.style == "dark";
   return sdTile(r.z, r.x, r.y, png, from);
 }
 
@@ -452,9 +458,11 @@ static bool cardTile(const Req &r, std::vector<uint8_t> &png, const char *&from,
 // restart) and the panel is online, the file is deleted and false comes back so the caller downloads it again,
 // instead of the map showing a blurry patch there for good. Map packs and WadaMesh's folder are never deleted.
 static bool finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, const char *from, bool invert, int expectLen,
-                       bool carto, const char *healPath = nullptr) {
+                       bool carto, const char *healPath = nullptr, bool standIn = false) {
   Event *e = new Event();
   e->type = EV_TILE;
+  e->standIn = standIn;
+  e->upgrade = r.upgrade;
   e->z = r.z;
   e->x = r.x;
   e->y = r.y;
@@ -507,7 +515,7 @@ static bool finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, con
   bool keep = e->ok && !fromSd;
   post(e);  // on screen first; saving to the card can wait a moment
   if (keep) {  // OSM tiles into the shared library (WadaMesh reads it too), CARTO's apart
-    if (carto) sdWrite(tilePath("carto", r.z, r.x, r.y), png);
+    if (carto) sdWrite(tilePath(cartoDir(r.style), r.z, r.x, r.y), png);
     else {
       char p[64];
       snprintf(p, sizeof p, "/maps/osm/%d/%d/%d.png", r.z, r.x, r.y);
@@ -522,11 +530,15 @@ static bool finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, con
 void doTile(const Req &r, bool online) {
   if (r.gen != tileGen) return;  // the view moved on
   if (psramLow()) {  // no room to download and decode a tile now: the map asks again in a minute
+    if (r.upgrade) {
+      Serial.printf("[tile] %s %d/%d/%d: CARTO's tile not fetched this time (PSRAM low); the map keeps its stand-in\n", r.style.c_str(), r.z, r.x, r.y);
+      return;
+    }
     std::vector<uint8_t> none;
     finishTile(r, none, true, "nowhere (memory low, later)", false, -1, false);
     return;
   }
-  bool carto = r.style == "dark" && !cfg.cartoKey.empty();
+  bool carto = cartoStyle(r.style) && !cfg.cartoKey.empty();
   std::vector<uint8_t> png;
   const char *from = online ? "net" : "nowhere (offline)";
   bool invert = r.style == "dark" && !carto;
@@ -559,7 +571,7 @@ void doTile(const Req &r, bool online) {
   }
   if (!fromSd && online) {
     char b[200];
-    if (carto) snprintf(b, sizeof b, "https://basemaps.cartocdn.com/rastertiles/dark_all/%d/%d/%d.png?key=%s", r.z, r.x, r.y, cfg.cartoKey.c_str());
+    if (carto) snprintf(b, sizeof b, "https://basemaps.cartocdn.com/rastertiles/%s/%d/%d/%d.png?key=%s", r.style == "dark" ? "dark_all" : "light_all", r.z, r.x, r.y, cfg.cartoKey.c_str());
     else snprintf(b, sizeof b, "https://tile.openstreetmap.org/%d/%d/%d.png", r.z, r.x, r.y);
     HTTPClient http;
     tlsTile.setCACertBundle(ca_bundle_start, ca_bundle_end - ca_bundle_start);
@@ -579,7 +591,14 @@ void doTile(const Req &r, bool online) {
       http.end();
     }
   }
-  finishTile(r, png, fromSd, from, invert, expectLen, carto);
+  st::TileAsk ask = {cartoStyle(r.style), carto, r.upgrade};
+  // CARTO's tile for a square that shows a stand-in couldn't be had (offline, short of memory, a wrong key, a
+  // failed download): say nothing. The map keeps the stand-in and asks again later.
+  if (!fromSd && png.empty() && !st::tileReportMiss(ask)) {
+    Serial.printf("[tile] %s %d/%d/%d: CARTO's tile not fetched this time (%s); the map keeps its stand-in\n", r.style.c_str(), r.z, r.x, r.y, from);
+    return;
+  }
+  finishTile(r, png, fromSd, from, invert, expectLen, carto, nullptr, fromSd && st::tileStandIn(ask, !strcmp(from, "SD (CARTO)")));
 }
 
 // The card worker: map tiles from the SD card, on their own task, so they never wait behind a slow
@@ -618,13 +637,14 @@ void cardTask(void *) {
     bool invert = false;
     if (psramLow()) {  // no room to read and decode a tile right now: fail it, the map asks again later
       png.clear();
-      finishTile(*r, png, true, "nowhere (memory low, later)", invert, -1, false);
+      if (!r->upgrade) finishTile(*r, png, true, "nowhere (memory low, later)", invert, -1, false);
       delete r;
     } else if (sdOk && cardTile(*r, png, from, invert)) {
       char heal[64] = "";
       if (!strcmp(from, "maps/osm")) snprintf(heal, sizeof heal, "/maps/osm/%d/%d/%d.png", r->z, r->x, r->y);
-      else if (!strcmp(from, "SD (CARTO)")) snprintf(heal, sizeof heal, "%s", tilePath("carto", r->z, r->x, r->y).c_str());
-      if (finishTile(*r, png, true, from, invert, -1, false, heal[0] ? heal : nullptr)) {
+      else if (!strcmp(from, "SD (CARTO)")) snprintf(heal, sizeof heal, "%s", tilePath(cartoDir(r->style), r->z, r->x, r->y).c_str());
+      st::TileAsk ask = {cartoStyle(r->style), hasCarto.load(), r->upgrade};
+      if (finishTile(*r, png, true, from, invert, -1, false, heal[0] ? heal : nullptr, st::tileStandIn(ask, !strcmp(from, "SD (CARTO)")))) {
         delete r;
       } else {  // a damaged copy was deleted: download it again
         r->sdTried = true;
@@ -635,6 +655,11 @@ void cardTask(void *) {
       request(r);  // -> the network task
     }
   }
+}
+
+void cartoKeySet(bool has, bool day) {
+  hasCarto = has;
+  cartoDay = day;
 }
 
 }  // namespace net

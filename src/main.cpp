@@ -19,6 +19,14 @@
 
 #include <unordered_map>
 
+// The screen task's stack. Arduino's default is 8 KB. Drawing an emoji goes a few calls deeper into LVGL than
+// drawing a letter (label -> glyph -> image -> decoder -> blend), and 3.1.32 crashed once in a way that fits a
+// stack running over (FreeRTOS's list code, list.c:183). 12 KB, and the [mem] line now reports how much of every
+// task's stack has never been used, so the next log shows whether that was it.
+// Measured on a real panel with 3.1.33: the screen task used 9.9 KB of 12 KB, so the old 8 KB did run over.
+// 14 KB leaves about 4 KB spare. The 6 KB extra is paid for by the network task (see net.cpp).
+SET_LOOP_TASK_STACK_SIZE(14 * 1024);
+
 #include "app/demo.h"
 #include "app/platform.h"
 #include "app/radio_bridge.h"
@@ -29,6 +37,7 @@
 #include "device/ble_radio.h"
 #include "device/board.h"
 #include "device/net.h"
+#include "core/tilemem.h"
 #include "device/limits.h"
 #include "device/store.h"
 #include "ui/ui.h"
@@ -47,34 +56,77 @@ static store::Lists lists;
 struct TileSlot {
   uint64_t key;
   uint16_t *pix;
-  uint32_t used;
+  uint32_t used;  // millis() when the map last used it
+  uint32_t pass;  // the round of loop() in which the map last used it
+  // With a CARTO key: this is another map's tile, shown until CARTO's own has come (core/tilemem.h).
+  bool standIn = false;
+  uint8_t asked = 0;   // how often CARTO's tile has been asked for
+  uint32_t askAt = 0;  // millis() when to ask next
 };
 static std::vector<TileSlot> tileCache;
-static uint32_t lastTileLook = 0;  // when the map last asked for tiles (a redraw asks for every tile it shows)
-// Give tile memory back when PSRAM is low, without taking tiles the map is showing: in 3.1.26 the trim took
-// the least-used tile whatever it was, the map asked for it again, and tiles went black one at a time, forever.
-//  - under TILE_TRIM_BELOW: only tiles the last redraw didn't use (or any, if the map hasn't been drawn for a minute)
-//  - under TILE_PRESSURE_BELOW: any tile, down to TILE_PRESSURE_KEEP (no new tile arrives down there to undo it)
-static void trimTiles() {
+// A redraw of the map asks for all its tiles within one round of loop(). So the tiles "on the screen" are the
+// ones used in the round of the latest redraw (st::tileOnScreen), for as long as the MAP tab is showing.
+static uint32_t loopPass = 1, tilePass = 0;
+static uint32_t mapSeenAt = 0;  // millis() when the MAP tab was last the one showing
+// Tiles that redraw lacked. They are asked for at the start of the next round, after the cache has let go of
+// what the redraw no longer used: with memory tight that is what makes room for them (sendTileRequests()).
+static std::vector<net::Req *> tileWanted;
+// Give tile memory back when PSRAM is low. The rules, and how they went wrong twice (tiles going black in turn),
+// are in core/tilemem.h; the tests play them through for every amount of memory.
+//  - under TILE_TRIM_BELOW: tiles the last redraw didn't use (any tile, once another tab has been up for a minute)
+//  - under TILE_CRITICAL_BELOW for two seconds: tiles on the screen too, until TILE_MIN_PSRAM is free again
+// `tick` is the once-a-second call; the other call is a tile arriving, which never changes the critical state.
+static const st::TileLimits &TILE_LIMITS = lim::TILE_LIMITS;
+static void trimTiles(bool tick) {
+  static st::TileCritical low;
+  static bool critical = false;
   size_t freeP = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  if (tick) critical = low.check(freeP, TILE_LIMITS);
   if (freeP >= lim::TILE_TRIM_BELOW) return;
-  bool pressure = freeP < lim::TILE_PRESSURE_BELOW;
-  if (pressure) net::tilePixDropSpares();
-  bool mapIdle = millis() - lastTileLook > 60000;
-  size_t before = tileCache.size();
-  while (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < lim::TILE_TRIM_BELOW) {
-    auto pick = tileCache.end();
-    for (auto it = tileCache.begin(); it != tileCache.end(); ++it) {
-      bool onScreen = !mapIdle && (int32_t)(lastTileLook - it->used) < 3000;
-      if (onScreen && !(pressure && tileCache.size() > lim::TILE_PRESSURE_KEEP)) continue;
-      if (pick == tileCache.end() || it->used < pick->used) pick = it;
-    }
-    if (pick == tileCache.end()) break;
-    net::tilePixGive(pick->pix, false);
-    tileCache.erase(pick);
+  net::tilePixDropSpares();  // 128 KB each, and only worth keeping while memory is plentiful
+  uint32_t hiddenFor = millis() - mapSeenAt;
+  size_t before = tileCache.size(), shownGone = 0;
+  for (;;) {
+    auto shown = [&](size_t i) { return st::tileOnScreen(tileCache[i].pass, tilePass, hiddenFor); };
+    int i = st::tileToDrop(tileCache.size(), heap_caps_get_free_size(MALLOC_CAP_SPIRAM), critical, TILE_LIMITS, shown,
+                           [&](size_t k) { return tileCache[k].used; });
+    if (i < 0) break;
+    shownGone += shown((size_t)i);
+    net::tilePixGive(tileCache[i].pix, false);
+    tileCache.erase(tileCache.begin() + i);
   }
-  if (pressure && tileCache.size() != before)
-    Serial.printf("[mem] PSRAM low (%u free): map tile cache cut from %u to %u\n", (unsigned)freeP, (unsigned)before, (unsigned)tileCache.size());
+  if (shownGone)
+    Serial.printf("[mem] PSRAM very low (%u free): the map let go of %u tiles it was showing (cache %u to %u)\n", (unsigned)freeP,
+                  (unsigned)shownGone, (unsigned)before, (unsigned)tileCache.size());
+}
+// Squares that show a stand-in: ask for CARTO's own tile, now and then, while the map is up and Wi-Fi is on.
+// The answer comes back as an ordinary tile and is swapped in (EV_TILE below). Called once a second.
+static void upgradeTiles() {
+  if (WiFi.status() != WL_CONNECTED || dcfg.cartoKey.empty()) return;
+  uint32_t now = millis(), hiddenFor = now - mapSeenAt;
+  int sent = 0;
+  for (auto &t : tileCache) {
+    if (!t.standIn || !st::tileOnScreen(t.pass, tilePass, hiddenFor) || (int32_t)(now - t.askAt) < 0) continue;
+    net::Req *r = new net::Req();
+    r->type = net::RQ_TILE;
+    r->z = (int)((t.key >> 52) & 0xFF);  // tileKey() backwards
+    r->x = (int)((t.key >> 26) & 0x3FFFFFF);
+    r->y = (int)(t.key & 0x3FFFFFF);
+    r->style = (t.key >> 60) & 1 ? "light" : "dark";
+    r->gen = net::currentTileGen();
+    r->upgrade = true;
+    Serial.printf("[tile] %s %d/%d/%d shows a stand-in: asking for CARTO's own (time %d)\n", r->style.c_str(), r->z, r->x, r->y, t.asked + 1);
+    net::request(r);
+    if (t.asked < 200) t.asked++;
+    t.askAt = now + st::tileUpgradeWaitMs(t.asked);
+    if (++sent >= 4) break;
+  }
+}
+static void sendTileRequests() {
+  if (tileWanted.empty()) return;
+  trimTiles(false);
+  for (auto *r : tileWanted) net::request(r);
+  tileWanted.clear();
 }
 static std::unordered_map<uint64_t, uint32_t> tilePending;  // key -> retry-after (millis)
 static std::unordered_map<uint64_t, uint32_t> tileMissed;   // key -> when a try last found nothing
@@ -112,10 +164,11 @@ class DevicePlatform : public st::Platform {
   const uint16_t *tile(int z, int x, int y, const std::string &style) override {
     if (style == "none") return nullptr;
     uint64_t k = tileKey(style, z, x, y);
-    lastTileLook = millis();
+    tilePass = loopPass;
     for (auto &t : tileCache)
       if (t.key == k) {
         t.used = millis();
+        t.pass = loopPass;
         return t.pix;
       }
     auto it = tilePending.find(k);
@@ -128,15 +181,16 @@ class DevicePlatform : public st::Platform {
     r->y = y;
     r->style = style;
     r->gen = net::currentTileGen();
-    net::request(r);
+    tileWanted.push_back(r);  // sent by sendTileRequests() once this redraw is over
     return nullptr;
   }
   const uint16_t *tilePeek(int z, int x, int y, const std::string &style) override {
     uint64_t k = tileKey(style, z, x, y);
-    lastTileLook = millis();
+    tilePass = loopPass;
     for (auto &t : tileCache)
       if (t.key == k) {
         t.used = millis();
+        t.pass = loopPass;
         return t.pix;
       }
     return nullptr;
@@ -145,6 +199,8 @@ class DevicePlatform : public st::Platform {
   void dropTileRequests() override {
     net::dropTiles();
     tilePending.clear();
+    for (auto *r : tileWanted) delete r;
+    tileWanted.clear();
   }
   void beep(int ms) override { board::beep(ms); }
   void setBacklight(int pct) override { board::backlight(pct * dcfg.brightness / 100); }
@@ -354,6 +410,7 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
   bool areaChanged = c.s.area != model.cfg.area;
   bool serverChanged = !first && c.s.server != model.cfg.server;
   bool namesChanged = !first && c.s.nameEmoji != model.cfg.nameEmoji;
+  bool cartoChanged = !first && (c.cartoKey != dcfg.cartoKey || c.cartoDay != dcfg.cartoDay);
   dcfg = c;
   model.cfg = c.s;
   st::emojiInNames() = c.s.nameEmoji;
@@ -396,6 +453,13 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
     plat.requestMyNodes();
     plat.setBacklight(100);
     plat.dropTileRequests();
+    if (cartoChanged) {  // the night map comes from another source now: let go of the tiles drawn from the old one
+      net::cartoKeySet(!c.cartoKey.empty(), c.cartoDay);
+      for (auto &t : tileCache) net::tilePixGive(t.pix, false);
+      tileCache.clear();
+      tileMissed.clear();
+      ui::mapChanged();
+    }
     ui::themeChanged();
     if (namesChanged) ui::namesChanged();
     ui::configChanged();
@@ -662,18 +726,28 @@ static void handle(net::Event *e) {
           if (t.key == k) {
             have = true;
             t.used = millis();
+            t.pass = tilePass;
+            if (t.standIn && !e->standIn) {  // CARTO's own tile for a square that showed a stand-in: swap it in
+              net::tilePixGive(t.pix, false);
+              t.pix = e->pix;
+              e->pix = nullptr;
+              t.standIn = false;
+              ui::mapChanged();
+            }
           }
-        if (have) break;  // handle() frees e->pix
+        if (have || e->upgrade) break;  // handle() frees e->pix. (An upgrade for a square the map let go of isn't needed.)
         if (tileCache.size() >= TILE_SLOTS) {
           auto lru = std::min_element(tileCache.begin(), tileCache.end(), [](auto &a, auto &b) { return a.used < b.used; });
           net::tilePixGive(lru->pix);  // kept for the next tile
           tileCache.erase(lru);
         }
-        tileCache.push_back({k, e->pix, millis()});
-        trimTiles();
+        tileCache.push_back({k, e->pix, millis(), tilePass});  // it was asked for by the redraw that is on the screen
+        tileCache.back().standIn = e->standIn;
+        tileCache.back().askAt = millis() + st::tileUpgradeWaitMs(0);
+        trimTiles(false);
         e->pix = nullptr;
         ui::mapChanged();
-      } else {
+      } else if (!e->upgrade) {
         tilePending[k] = millis() + 60000;  // failed: retry in a minute
         if (tileMissed.size() > 2000) tileMissed.clear();
         if (tileMissed.emplace(k, millis()).second) ui::mapChanged();  // draw a stretched lower-zoom tile there
@@ -745,7 +819,7 @@ static void onAllocFailed(size_t size, uint32_t caps, const char *fn) {
   lastFailFn = fn;
   if (n <= 20 || n % 100 == 0)
     esp_rom_printf("[mem] allocation failed #%u: %u bytes, %s, in %s\n", (unsigned)n, (unsigned)size,
-                   (caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : (caps & MALLOC_CAP_INTERNAL) ? "internal" : "any", fn ? fn : "?");
+                   (caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : (caps & MALLOC_CAP_DMA) ? "internal, for DMA" : (caps & MALLOC_CAP_INTERNAL) ? "internal" : "any", fn ? fn : "?");
 }
 
 // Which part of the screen loop took longest since the last [mem] line (v3.1.24): a few clock reads a pass.
@@ -853,6 +927,9 @@ static uint32_t loopMaxMs = 0;  // longest pass of the screen loop (without its 
 void loop() {
   static uint32_t nextDemo = 0, lastPublish = 0;
   uint32_t loopStart = millis();
+  sendTileRequests();  // what the map's redraw in the last round lacked
+  loopPass++;
+  if (ui::mapOnScreen()) mapSeenAt = millis();
   net::Event *e;
   int n = 0;
   while (n++ < 24 && net::poll(e)) handle(e);
@@ -881,7 +958,8 @@ void loop() {
   static uint32_t lastTrim = 0;
   if (millis() - lastTrim > 1000) {
     lastTrim = millis();
-    trimTiles();
+    trimTiles(true);
+    upgradeTiles();
   }
   if (nodesDeferredSince && millis() - nodesDeferredSince > 60000) {  // a refresh that never finished
     nodesDeferredSince = 0;
@@ -913,18 +991,27 @@ void loop() {
     int slow = 0;
     for (int i = 1; i < LP_COUNT; i++)
       if (lpMax[i] > lpMax[slow]) slow = i;
-    Serial.printf("[mem] internal free %u (largest %u, lowest %u)  psram free %u (lowest %u)  nodes %u  tiles %u  chat msgs %u  radio frames lost %u"
+    Serial.printf("[mem] internal free %u (largest %u, lowest %u)  psram free %u (lowest %u)  nodes %u  tiles %u  chat msgs %u  paths kept %u  radio frames lost %u"
                   "  longest: map redraw %u ms, screen loop %u ms (slowest part: %s %u ms)  failed allocations %u",
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                   (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                   (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM), (unsigned)model.nodes.size(), (unsigned)tileCache.size(),
-                  (unsigned)model.chatCount(), (unsigned)bleradio::droppedFrames(), (unsigned)ui::mapRedrawMaxMs(), (unsigned)loopMaxMs, LP_NAME[slow],
+                  (unsigned)model.chatCount(), (unsigned)model.pathsKept(), (unsigned)bleradio::droppedFrames(), (unsigned)ui::mapRedrawMaxMs(), (unsigned)loopMaxMs, LP_NAME[slow],
                   (unsigned)lpMax[slow], (unsigned)allocFails.load());
     if (allocFails.load()) {
       uint32_t caps = lastFailCaps.load();
       const char *fn = lastFailFn.load();
       Serial.printf(" (latest: %u bytes, %s, in %s)", (unsigned)lastFailSize.load(),
-                    (caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : (caps & MALLOC_CAP_INTERNAL) ? "internal" : "any", fn ? fn : "?");
+                    (caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : (caps & MALLOC_CAP_DMA) ? "internal, for DMA" : (caps & MALLOC_CAP_INTERNAL) ? "internal" : "any", fn ? fn : "?");
+    }
+    {  // the least stack each task has ever had left, in bytes: near 0 means it has run over (or nearly)
+      static const char *const TASKS[] = {"loopTask", "net", "card", "radio"};
+      static const char *const LABEL[] = {"screen", "net", "card", "radio"};
+      Serial.print("  stack left:");
+      for (int i = 0; i < 4; i++) {
+        TaskHandle_t h = xTaskGetHandle(TASKS[i]);
+        if (h) Serial.printf(" %s %u", LABEL[i], (unsigned)uxTaskGetStackHighWaterMark(h));
+      }
     }
     Serial.println();
     loopMaxMs = 0;
