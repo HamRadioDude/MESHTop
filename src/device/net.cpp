@@ -39,6 +39,7 @@
 
 #include "web.h"
 #include "limits.h"
+#include "core/server.h"
 #include "net_int.h"
 #include "core/tiles.h"
 
@@ -233,8 +234,7 @@ static std::string urlEnc(const std::string &s) {
 static bool coreScopeOff() { return cfg.s.radioOnly(); }
 
 static std::string base() {
-  std::string s = cfg.s.server;
-  while (!s.empty() && s.back() == '/') s.pop_back();
+  std::string s = st::cleanServer(cfg.s.server);  // settings saved before 3.1.41 may hold a pasted page address
   if (s.rfind("http", 0) != 0) s = "https://" + s;
   return s;
 }
@@ -448,6 +448,8 @@ static void onWsText(const uint8_t *payload, size_t len) {
 // A background refresh (the hourly one, while the live feed is up) leaves the top bar alone: the feed is
 // still live, and a failed refresh just keeps the node list we have.
 static bool dirQuiet = false;
+static void startFeedEarly();  // further down, with the live feed
+static bool feedLive();
 static void dirStatus(st::ConnState c, const std::string &m) {
   if (!dirQuiet) setStatus(c, m);
   else Serial.printf("[corescope] background refresh: %s\n", m.c_str());
@@ -577,10 +579,23 @@ static bool loadDirectory() {
     kept += (int)e->nodes.size();
     post(e);
     offset += got;
-    bool more = (doc["has_more"] | false) || (doc["hasMore"] | false);
-    Serial.printf("[nodes] page %d: %d nodes (total %d, kept %d near you, more=%d)  internal free %u (lowest %u)\n", page, got, total, kept, more,
+    st::PageSeen seen;
+    seen.hasMoreKnown = doc["has_more"].is<bool>() || doc["hasMore"].is<bool>();
+    seen.hasMore = (doc["has_more"] | false) || (doc["hasMore"] | false);
+    seen.serverTotal = doc["total"].is<int>() ? (doc["total"] | -1) : -1;
+    seen.got = got;
+    seen.loaded = total;
+    seen.pageSize = NODE_PAGE;
+    bool more = st::morePages(seen);
+    Serial.printf("[nodes] page %d: %d nodes (so far %d of %d, kept %d near you, more=%d%s)  internal free %u (lowest %u)\n", page, got, total,
+                  seen.serverTotal, kept, more, seen.hasMoreKnown ? "" : ", worked out: the server doesn't say",
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     if (!more || got == 0) break;
+    // A long list on a slow server takes minutes (NashMesh: 19 pages at 5 to 17 s each). Until 3.1.40 the live
+    // feed only started after the last page, and two minutes without it reads as "CoreScope unreachable".
+    // Start it after the first page; once it is connected the status stays LIVE and the rest loads quietly.
+    if (page == 0) startFeedEarly();
+    if (feedLive()) dirQuiet = true;
     ws.loop();
     web::loop();
   }
@@ -705,6 +720,10 @@ static void doHistory(const std::string &name, const std::string &hash) {
 // My Nodes asks for every card whenever the list changes; an answer less than a minute old is reused
 // instead of downloading the same ~30 KB again.
 static std::map<std::string, std::pair<Health, uint32_t>> healthCache;
+// Nodes this server said it doesn't know (404). They are not asked for again until the server changes or an
+// hour has passed: each question is a secure connection of its own, and My Nodes asks for all of them every
+// time. Seen in 3.1.40 after a change of server: seven of them in a row, with internal RAM down to 8 KB.
+static std::map<std::string, uint32_t> healthUnknown;
 static void doHealth(const std::vector<std::string> &keys) {
   Event *e = new Event();
   e->type = EV_HEALTH;
@@ -722,7 +741,21 @@ static void doHealth(const std::vector<std::string> &keys) {
     PDoc doc;
     Health h;
     h.key = k;
-    if (getJson(base() + "/api/nodes/" + urlEnc(k) + "/health", doc, &f, 10000) == 200) {
+    auto unknown = healthUnknown.find(k);
+    if (unknown != healthUnknown.end()) {
+      if (millis() - unknown->second < 3600000) {
+        e->health.push_back(h);
+        continue;
+      }
+      healthUnknown.erase(unknown);
+    }
+    int code = getJson(base() + "/api/nodes/" + urlEnc(k) + "/health", doc, &f, 10000);
+    if (code == 404) {
+      if (healthUnknown.size() > 60) healthUnknown.clear();
+      healthUnknown[k] = millis();
+      Serial.printf("[health] this server doesn't know node %.8s...: not asking again for an hour\n", k.c_str());
+    }
+    if (code == 200) {
       h.name = str(doc["node"]["name"]);
       h.role = str(doc["node"]["role"]);
       h.last = std::max(parseTime(doc["stats"]["lastHeard"]), parseTime(doc["node"]["last_seen"]));
@@ -813,6 +846,10 @@ static void startWs() {
   wsLastMsg = millis();
   setStatus(st::CONN_WAIT, "Connecting to live feed...");
 }
+static void startFeedEarly() {
+  if (!wsStarted) startWs();
+}
+static bool feedLive() { return wsStarted && wsLive; }
 
 // ================================================================ Wi-Fi setup helpers
 static std::atomic<int> lastReason{0};
@@ -1292,6 +1329,8 @@ static void task(void *) {
           dirRetryAt = millis();
           wsStarted = false;
           ws.disconnect();
+          healthCache.clear();  // answers and "don't know" belong to the old server
+          healthUnknown.clear();
         }
         if (tzChanged && online) configTzTime(cfg.tz.c_str(), "pool.ntp.org", "time.nist.gov");
         delete r;

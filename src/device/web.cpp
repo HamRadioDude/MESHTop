@@ -8,6 +8,7 @@
 #include "net.h"
 #include "store.h"
 #include "core/chatlog.h"
+#include "core/server.h"
 
 #include <algorithm>
 #include <map>
@@ -56,13 +57,18 @@ static String select(const char *name, const char *label, const std::string &v, 
   return s + "</select></label>";
 }
 
-// Public CoreScope servers run by local meshes. Checked against MESHtop's API (Nov 2026).
+// Public CoreScope servers run by local meshes. Checked against MESHtop's API (Nov 2026; NashMesh,
+// NodakMesh, Michigan and Mesh Rheinland Dec 2026: node list, observers and channels).
 static const std::vector<std::pair<const char *, const char *>> KNOWN_SERVERS = {
     {"https://corescope.chicagolandmesh.org", "Chicagoland Mesh (Chicago, IL)"},
     {"https://analyzer.cascadiamesh.org", "CascadiaMesh (Pacific Northwest: Portland, Eugene)"},
     {"https://analyzer.mc.flmesh.us", "Florida Mesh (Florida)"},
+    {"https://corescope.timmins.net", "Michigan (Detroit, Grand Rapids, Flint, Saginaw)"},
     {"https://corescope.mspmesh.org", "MSP Mesh (Minneapolis-St. Paul, MN)"},
+    {"https://analyzer.nashme.sh", "NashMesh (Nashville, TN)"},
+    {"https://mqtt.nodakmesh.org", "NodakMesh (North Dakota)"},
     {"https://analyzer.meshcore.cz", "MeshCore CZ (Czech Republic)"},
+    {"https://corescope.meshrheinland.de", "Mesh Rheinland (Germany: Cologne, D\xC3\xBCsseldorf, Ruhr)"},
     {"https://core.eastmesh.au", "EastMesh (East Coast Australia)"},
 };
 
@@ -83,7 +89,7 @@ static String serverPicker(const std::string &v) {
   s += String("<div id=srvbox") + (known ? " style='display:none'" : "") + "><label>Server address<input id=srv name='server' value=\"" +
        esc(v) + "\" placeholder='https://corescope.example.org'></label></div>";
   s += "<p class=h>Pick your region's CoreScope. Not on the list? Choose \"Not listed\" and type its address (ask your local "
-       "mesh group). No CoreScope near you? Set Data source to \"My radio only\".</p>";
+       "mesh group). Only the server is needed, like https://analyzer.example.org: anything after it is removed. No CoreScope near you? Set Data source to \"My radio only\".</p>";
   return s;
 }
 
@@ -258,7 +264,10 @@ static void handleRoot() {
   h += "<p class=h>Names of nodes, people and channels are shown with their emoji. Untick this for plain names. Emoji in messages are always shown.</p>";
   h += numF("bright", "Brightness (%)", c.brightness, 10, 100);
   h += numF("ambient", "Go back to the map when untouched for (minutes, 0 = never)", s.idleMin, 0, 240);
-  h += select("dim", "Dim the screen when untouched", s.dimMode, {{"auto", "At night (sunset to sunrise)"}, {"always", "Always"}, {"off", "Never"}});
+  h += select("dim", "When untouched", s.dimMode, {{"auto", "Dim at night (sunset to sunrise)"}, {"always", "Dim always"}, {"blanknight", "Turn the screen off at night"},
+               {"blank", "Turn the screen off always"}, {"off", "Never (stay bright)"}});
+  h += "<p class=h>\"Untouched\" is the number of minutes above (0 = never). With the screen off, the first touch only turns it "
+       "back on. MESHtop keeps running while the screen is dark.</p>";
   h += select("tz", "Time zone", c.tz,
               {{"EST5EDT,M3.2.0,M11.1.0", "US Eastern"},
                {"CST6CDT,M3.2.0,M11.1.0", "US Central"},
@@ -300,7 +309,7 @@ static int argInt(const char *n, int def, int mn, int mx) {
 static void handleSave() {
   store::DeviceCfg c = store::snapshot();
   st::Settings &s = c.s;
-  s.server = arg("server");
+  s.server = st::cleanServer(arg("server"));  // a pasted page address ("…/live#/live") becomes the server's
   if (s.server.empty()) s.server = st::Settings().server;
   s.area = arg("area");
   if (s.area.empty()) s.area = st::Settings().area;

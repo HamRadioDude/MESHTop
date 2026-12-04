@@ -139,10 +139,12 @@ Node *Model::upsertNode(const std::string &key0, const std::string &name, const 
     nodes.push_back(nn);
     nodeIndex[keyId(key.data(), key.size())] = (int)nodes.size() - 1;
     n = &nodes.back();
+    prefixDirty_ = true;
   }
   if (!name.empty()) n->name = name.substr(0, 32);
   if (!role.empty()) n->role = parseRole(role);
   if (hasLoc && validLL(lat, lon)) {
+    if (!n->hasLoc) prefixDirty_ = true;  // only nodes with a position are in the drawers
     n->hasLoc = true;
     n->lat = lat;
     n->lon = lon;
@@ -200,26 +202,50 @@ void Model::markDirectoryReady() {
   resolveMyNodes();
 }
 
-Node *Model::nodeByPrefix(const std::string &prefix0, const LatLon *near) {
-  std::string p = lower(prefix0);
-  if (p.empty()) return nullptr;
+static int hexVal(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
+// The nearest node (to ref) whose key begins with p: among all nodes, or among the ones listed in `only`.
+Node *Model::nodeByPrefixScan(const std::string &p, const LatLon &ref, const std::vector<int> *only) {
   Node *best = nullptr;
   double bestD = 1e18;
   int count = 0;
-  LatLon ref = near ? *near : center;
-  for (auto &n : nodes) {
-    if (!n.hasLoc || !startsWith(n.key, p)) continue;
+  auto look = [&](Node &n) {
+    if (!n.hasLoc || !startsWith(n.key, p)) return;
     count++;
     double d = milesBetween(ref, {n.lat, n.lon});
     if (d < bestD) {
       bestD = d;
       best = &n;
     }
+  };
+  if (only) {
+    for (int i : *only)
+      if (i >= 0 && (size_t)i < nodes.size()) look(nodes[i]);
+  } else {
+    for (auto &n : nodes) look(n);
   }
   if (!best) return nullptr;
   if (p.size() <= 2 && count > 1 && bestD > 40) return nullptr;  // 1-byte prefixes collide a lot
   if (bestD > 250) return nullptr;
   return best;
+}
+Node *Model::nodeByPrefix(const std::string &prefix0, const LatLon *near) {
+  std::string p = lower(prefix0);
+  if (p.empty()) return nullptr;
+  LatLon ref = near ? *near : center;
+  int hi = p.size() >= 2 ? hexVal(p[0]) : -1, lo = p.size() >= 2 ? hexVal(p[1]) : -1;
+  if (hi < 0 || lo < 0) return nodeByPrefixScan(p, ref, nullptr);  // half a byte, or not hex: the long way
+  if (prefixDirty_ || prefixBuiltFor_ != nodes.size()) {
+    prefixIdx_.assign(256, {});
+    for (size_t i = 0; i < nodes.size(); i++) {
+      const Node &n = nodes[i];
+      if (!n.hasLoc || n.key.size() < 2) continue;
+      int a = hexVal(n.key[0]), b = hexVal(n.key[1]);
+      if (a >= 0 && b >= 0) prefixIdx_[a * 16 + b].push_back((int)i);
+    }
+    prefixBuiltFor_ = nodes.size();
+    prefixDirty_ = false;
+  }
+  return nodeByPrefixScan(p, ref, &prefixIdx_[hi * 16 + lo]);
 }
 
 // ---------------- packets ----------------

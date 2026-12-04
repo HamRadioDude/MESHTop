@@ -1,4 +1,8 @@
 // MAP screen: baked base layer (tiles, radius ring, nodes) on a canvas + animated streak overlay.
+#include <chrono>
+#ifdef SCOPETHING_DEVICE
+#include <esp_timer.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -54,6 +58,11 @@ struct Anim {
   bool mine, pulsed;
   lv_area_t box;
   bool hasBox;
+  // what was last drawn, so only what changes is drawn again (3.1.42)
+  float lastHead = -1;  // how far along the route the bright head was, in pixels (-1: not drawn yet)
+  int lastStep = -1;    // the fading step the faint line was drawn at
+  bool glowGone = false;
+  bool hasLine = true;  // its faint line is drawn (not always, when the panel can't keep up: see `lean`)
 };
 struct Pulse {
   LatLon ll;
@@ -368,15 +377,168 @@ static void pointAt(const std::vector<lv_point_precise_t> &p, const std::vector<
   y = p.back().y;
 }
 // LVGL 9.1's software line renderer divides by zero on (near) zero-length lines: skip those
-static void seg(lv_layer_t *layer, lv_draw_line_dsc_t &d, lv_point_precise_t a, lv_point_precise_t b) {
-  if (std::fabs(a.x - b.x) < 1.0f && std::fabs(a.y - b.y) < 1.0f) return;
-  d.p1 = a;
-  d.p2 = b;
+// The software renderer works through the whole box around a slanted line, row by row, so a long slanted line
+// costs its box's area, not its length: a 400-pixel diagonal is 80,000 pixels of work for 400 pixels of line.
+// Drawn as short pieces end to end, the boxes shrink to a narrow band along the line. On a busy mesh (NashMesh,
+// 3.1.41: about 30 routes on the map at once) one redraw of the map took a second; this is where it went.
+static constexpr float SEG_PIECE = 24;
+// simulator benchmark: the work a frame asks of the renderer (lines handed over, and the pixels in their boxes),
+// and a switch back to how 3.1.41 drew, to compare
+static long benchLines = 0, benchPixels = 0, benchDirty = 0;
+static bool benchOldWay = false;
+static uint32_t pfLines = 0;  // lines handed to the renderer, for the [draw] log line
+// Is any of the line from a to b (w wide) inside what is being drawn right now? Asking the library to draw a
+// line that isn't costs time too, and most pieces of most routes aren't.
+static bool inClip(lv_layer_t *layer, lv_point_precise_t a, lv_point_precise_t b, int w) {
+  const lv_area_t &c = layer->_clip_area;
+  return std::fmax(a.x, b.x) + w >= c.x1 && std::fmin(a.x, b.x) - w <= c.x2 && std::fmax(a.y, b.y) + w >= c.y1 &&
+         std::fmin(a.y, b.y) - w <= c.y2;
+}
+static void lineOut(lv_layer_t *layer, lv_draw_line_dsc_t &d) {
+#ifndef SCOPETHING_DEVICE
+  const lv_area_t &c = layer->_clip_area;
+  float x0 = std::fmax(std::fmin(d.p1.x, d.p2.x) - d.width, (float)c.x1), x1 = std::fmin(std::fmax(d.p1.x, d.p2.x) + d.width, (float)c.x2);
+  float y0 = std::fmax(std::fmin(d.p1.y, d.p2.y) - d.width, (float)c.y1), y1 = std::fmin(std::fmax(d.p1.y, d.p2.y) + d.width, (float)c.y2);
+  benchLines++;
+  if (x1 >= x0 && y1 >= y0) benchPixels += (long)((x1 - x0 + 1) * (y1 - y0 + 1));
+#endif
+  pfLines++;
   lv_draw_line(layer, &d);
+}
+static void seg(lv_layer_t *layer, lv_draw_line_dsc_t &d, lv_point_precise_t a, lv_point_precise_t b) {
+  float dx = b.x - a.x, dy = b.y - a.y;
+  if (std::fabs(dx) < 1.0f && std::fabs(dy) < 1.0f) return;
+  if (benchOldWay) {
+    d.p1 = a;
+    d.p2 = b;
+    lineOut(layer, d);
+    return;
+  }
+  if (!inClip(layer, a, b, d.width)) return;
+  float len = std::hypot(dx, dy);
+  // level and upright lines are already cheap (their box is the line), and so are short ones
+  if (len <= SEG_PIECE * 1.5f || std::fabs(dx) < 2.0f || std::fabs(dy) < 2.0f) {
+    d.p1 = a;
+    d.p2 = b;
+    lineOut(layer, d);
+    return;
+  }
+  int n = (int)std::ceil(len / SEG_PIECE);
+  int rs = d.round_start, re = d.round_end;
+  lv_point_precise_t p = a;
+  for (int i = 1; i <= n; i++) {
+    // joints on whole pixels: the renderer rounds the ends anyway, and this way two pieces meet exactly
+    lv_point_precise_t q = i == n ? b : lv_point_precise_t{std::round(a.x + dx * i / n), std::round(a.y + dy * i / n)};
+    d.round_start = i == 1 ? rs : 0;  // inner joints flat: round ends would overlap and show as dots on a see-through line
+    d.round_end = i == n ? re : 0;
+    d.p1 = p;
+    d.p2 = q;
+    if ((std::fabs(p.x - q.x) >= 1.0f || std::fabs(p.y - q.y) >= 1.0f) && inClip(layer, p, q, d.width)) lineOut(layer, d);
+    p = q;
+  }
+  d.round_start = rs;
+  d.round_end = re;
+}
+// The panel's log (3.1.43, NashMesh) put a number on the library's line drawing: about 0.6 ms for every line
+// handed over, however short, and 6,000 to 15,000 of them every half minute: a third of the panel's time went
+// into the routes, at four to six frames a second. Setting a line up costs the library more than drawing it.
+// So the routes are drawn here, straight into the strip of the picture that is being made: walk along the line
+// and blend the few pixels across it. Everything under the routes (the map) is already in the strip by now,
+// and what lies over them (the traffic panel, the buttons) is drawn after, so the order stays right.
+// Lines get square ends instead of round ones; at these widths that can't be seen, and the head has its dot.
+static bool fastLine(lv_layer_t *layer, float x0, float y0, float x1, float y1, float width, uint32_t color, int opa) {
+  lv_draw_buf_t *db = layer->draw_buf;
+  if (benchOldWay || !db || !db->data || layer->color_format != LV_COLOR_FORMAT_RGB565) return false;
+  const lv_area_t &ba = layer->buf_area, &ca = layer->_clip_area;
+  int cx1 = std::max(ba.x1, ca.x1), cy1 = std::max(ba.y1, ca.y1), cx2 = std::min(ba.x2, ca.x2), cy2 = std::min(ba.y2, ca.y2);
+  if (cx2 < cx1 || cy2 < cy1) return true;
+  if (cx2 - ba.x1 >= (int)db->header.w || cy2 - ba.y1 >= (int)db->header.h) return false;  // not the buffer we think it is
+  float dx = x1 - x0, dy = y1 - y0;
+  if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) return true;
+  const float hw = width * 0.5f;
+  const uint32_t fr = (color >> 19) & 31, fg = (color >> 10) & 63, fb = (color >> 3) & 31;
+  const uint32_t stride = db->header.stride;
+  uint8_t *base = db->data;
+  auto blend = [&](int x, int y, float cov) {
+    uint32_t a = (uint32_t)(opa * (cov >= 1 ? 1.f : cov));
+    if (a < 4) return;
+    uint16_t *px = (uint16_t *)(base + (size_t)(y - ba.y1) * stride) + (x - ba.x1);
+    uint32_t bg = *px, br = bg >> 11, bgn = (bg >> 5) & 63, bb = bg & 31;
+    br += ((int32_t)(fr - br) * (int32_t)a) / 256;
+    bgn += ((int32_t)(fg - bgn) * (int32_t)a) / 256;
+    bb += ((int32_t)(fb - bb) * (int32_t)a) / 256;
+    *px = (uint16_t)((br << 11) | (bgn << 5) | bb);
+  };
+  pfLines++;
+  if (std::fabs(dx) >= std::fabs(dy)) {  // flatter than steep: go along x, a few pixels up and down at each step
+    if (dx < 0) {
+      std::swap(x0, x1);
+      std::swap(y0, y1);
+      dx = -dx;
+      dy = -dy;
+    }
+    float m = dy / dx, cs = 1.f / std::sqrt(1 + m * m), reach = hw / cs + 1;
+    float xa = std::fmax(x0, (float)cx1), xb = std::fmin(x1, (float)cx2);
+    if (std::fabs(m) > 1e-4f) {  // only the stretch of it that passes through this strip
+      float u = x0 + (cy1 - reach - y0) / m, v = x0 + (cy2 + reach - y0) / m;
+      xa = std::fmax(xa, std::fmin(u, v));
+      xb = std::fmin(xb, std::fmax(u, v));
+    } else if (y0 < cy1 - reach || y0 > cy2 + reach) {
+      return true;
+    }
+    for (int x = (int)std::ceil(xa); x <= (int)std::floor(xb); x++) {
+      float yc = y0 + m * (x - x0);
+      int ya = std::max((int)std::floor(yc - reach), cy1), yb = std::min((int)std::ceil(yc + reach), cy2);
+      for (int y = ya; y <= yb; y++) {
+        float cov = hw + 0.5f - std::fabs(y - yc) * cs;
+        if (cov > 0) blend(x, y, cov);
+      }
+    }
+  } else {  // steeper: go along y
+    if (dy < 0) {
+      std::swap(x0, x1);
+      std::swap(y0, y1);
+      dx = -dx;
+      dy = -dy;
+    }
+    float m = dx / dy, cs = 1.f / std::sqrt(1 + m * m), reach = hw / cs + 1;
+    float ya = std::fmax(y0, (float)cy1), yb = std::fmin(y1, (float)cy2);
+    if (std::fabs(m) > 1e-4f) {
+      float u = y0 + (cx1 - reach - x0) / m, v = y0 + (cx2 + reach - x0) / m;
+      ya = std::fmax(ya, std::fmin(u, v));
+      yb = std::fmin(yb, std::fmax(u, v));
+    } else if (x0 < cx1 - reach || x0 > cx2 + reach) {
+      return true;
+    }
+    for (int y = (int)std::ceil(ya); y <= (int)std::floor(yb); y++) {
+      float xc = x0 + m * (y - y0);
+      int xa = std::max((int)std::floor(xc - reach), cx1), xb = std::min((int)std::ceil(xc + reach), cx2);
+      for (int x = xa; x <= xb; x++) {
+        float cov = hw + 0.5f - std::fabs(x - xc) * cs;
+        if (cov > 0) blend(x, y, cov);
+      }
+    }
+  }
+  return true;
 }
 static void strokeRange(lv_layer_t *layer, const std::vector<lv_point_precise_t> &p, const std::vector<float> &cum, float a,
                         float b, uint32_t color, int width, lv_opa_t opa) {
   if (b <= a || opa < 4) return;
+  {  // the quick way; if this isn't the kind of picture it knows, the library draws the line as before
+    float x, y;
+    pointAt(p, cum, a, x, y);
+    lv_point_precise_t prev = {x, y};
+    bool ok = true;
+    auto piece = [&](lv_point_precise_t q) {
+      if (ok && inClip(layer, prev, q, width + 2)) ok = fastLine(layer, prev.x, prev.y, q.x, q.y, (float)width, color, opa);
+      prev = q;
+    };
+    for (size_t i = 1; i < p.size() && ok; i++)
+      if (cum[i] > a && cum[i] < b) piece(p[i]);
+    pointAt(p, cum, b, x, y);
+    if (ok) piece({x, y});
+    if (ok) return;
+  }
   lv_draw_line_dsc_t d;
   lv_draw_line_dsc_init(&d);
   d.color = lv_color_hex(color);
@@ -464,6 +626,76 @@ static void drawPin(lv_layer_t *layer, const lv_area_t &co) {
   }
 }
 
+// ---------------------------------------------------------------- where the drawing time goes (3.1.43)
+// 3.1.42 drew the routes with a fifth of the work and the panel was no faster: the time is somewhere else.
+// So measure it on the panel: the time between "begin drawing" and "done drawing" of the three things on the
+// map (the map picture, the routes, the traffic panel), added up and handed to the [draw] log line.
+#ifdef SCOPETHING_DEVICE
+static inline uint32_t usNow() { return (uint32_t)esp_timer_get_time(); }
+#else
+static inline uint32_t usNow() {
+  return (uint32_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+#endif
+enum { PF_MAP, PF_ROUTES, PF_PANEL, PF_COUNT };
+static uint32_t pfUs[PF_COUNT], pfCalls[PF_COUNT], pfT0[PF_COUNT], pfFrames, pfDirtyPx, pfLeanFrames;
+static int pfRoutesMax;
+static void pfBegin(lv_event_t *e) { pfT0[(intptr_t)lv_event_get_user_data(e)] = usNow(); }
+static void pfEnd(lv_event_t *e) {
+  int k = (int)(intptr_t)lv_event_get_user_data(e);
+  pfUs[k] += usNow() - pfT0[k];
+  pfCalls[k]++;
+}
+static void pfWatch(lv_obj_t *o, int k) {
+  lv_obj_add_event_cb(o, pfBegin, LV_EVENT_DRAW_MAIN_BEGIN, (void *)(intptr_t)k);
+  lv_obj_add_event_cb(o, pfEnd, LV_EVENT_DRAW_POST_END, (void *)(intptr_t)k);
+}
+void mapPerfTake(MapPerf &o) {
+  o.mapMs = pfUs[PF_MAP] / 1000;
+  o.routesMs = pfUs[PF_ROUTES] / 1000;
+  o.panelMs = pfUs[PF_PANEL] / 1000;
+  o.mapDraws = pfCalls[PF_MAP];
+  o.routeDraws = pfCalls[PF_ROUTES];
+  o.panelDraws = pfCalls[PF_PANEL];
+  o.lines = pfLines;
+  o.frames = pfFrames;
+  o.leanFrames = pfLeanFrames;
+  o.routesMax = pfRoutesMax;
+  o.dirtyKpx = pfDirtyPx / 1000;
+  memset(pfUs, 0, sizeof pfUs);
+  memset(pfCalls, 0, sizeof pfCalls);
+  pfLines = pfFrames = pfDirtyPx = pfLeanFrames = 0;
+  pfRoutesMax = 0;
+}
+
+// A route on the map: a faint line from its start to a bright head that travels along it (with a short glow
+// behind), then the line fades out. Until 3.1.41 the whole box around every route was drawn again 30 times a
+// second, although while the head travels only the piece around it changes, and the fade is far too slow to
+// need 30 steps a second. On a busy mesh (about 30 routes at once) that was the whole map, every frame.
+// Now: while travelling, only the stretch the head and its glow moved over; the fade in FADE_STEPS steps, the
+// whole line drawn again only when the step changes. The line's see-through value comes from the step, so a
+// piece that is drawn again because another route crosses it comes out exactly as it was.
+// When frames still come slowly (a very busy mesh), draw less: only the newest LEAN_LINES routes keep their
+// faint line and the wide glow behind each head is left out; heads and their bright tails still show every
+// packet. Measured on the panel itself (the time between two frames), so it only happens where it is needed.
+// It ends when the map has been quiet enough for a while that it makes no difference.
+static constexpr int LEAN_LINES = 10;
+static bool lean = false;
+static constexpr int FADE_STEPS = 8;
+static constexpr float GLOW_LEN = 70;
+static int fadeStep(const Anim &a, uint32_t now, float *progOut = nullptr) {
+  float prog = (float)(now - a.t0) / a.dur;
+  if (progOut) *progOut = prog;
+  float fade = prog <= 1 ? 1 : 1 - (prog - 1) * a.dur / 1600.f;
+  return fade <= 0 ? 0 : (int)std::ceil(fade * FADE_STEPS);
+}
+static float headAt(float prog, float L) {
+  // ease in and out (smoothstep): the packet gathers speed, then settles into where it was heard,
+  // instead of moving at one mechanical speed. Costs nothing to draw.
+  float lin = std::fmin(1.f, std::fmax(0.f, prog));
+  return lin * lin * (3 - 2 * lin) * L;
+}
+
 static void fxDraw(lv_event_t *e) {
   lv_layer_t *layer = lv_event_get_layer(e);
   lv_area_t co;
@@ -474,17 +706,16 @@ static void fxDraw(lv_event_t *e) {
   for (auto &a : anims) {
     screenPts(a.pts, co.x1, co.y1, pts, cum);
     float L = cum.back();
-    float prog = (float)(fxNow - a.t0) / a.dur;
-    float fade = prog <= 1 ? 1 : std::fmax(0.f, 1 - (prog - 1) * a.dur / 1600.f);
-    if (fade <= 0) continue;
-    // ease in and out (smoothstep): the packet gathers speed, then settles into where it was heard,
-    // instead of moving at one mechanical speed. Costs nothing to draw.
-    float lin = std::fmin(1.f, prog);
-    float head = lin * lin * (3 - 2 * lin) * L;
-    strokeRange(layer, pts, cum, 0, head, a.color, a.mine ? 3 : 2, (lv_opa_t)((T.dark ? 0.30f : 0.50f) * fade * 255));
+    float prog;
+    int step = fadeStep(a, fxNow, &prog);
+    if (step <= 0) continue;
+    float fade = (float)step / FADE_STEPS;
+    if (benchOldWay) fade = prog <= 1 ? 1 : std::fmax(0.01f, 1 - (prog - 1) * a.dur / 1600.f);
+    float head = headAt(prog, L);
+    if (a.hasLine || benchOldWay) strokeRange(layer, pts, cum, 0, head, a.color, a.mine ? 3 : 2, (lv_opa_t)((T.dark ? 0.30f : 0.50f) * fade * 255));
     if (prog <= 1.15f) {
-      float tail = std::fmax(0.f, head - 70);
-      strokeRange(layer, pts, cum, tail, head, a.color, 9, T.dark ? 56 : 80);
+      float tail = std::fmax(0.f, head - GLOW_LEN);
+      if (!lean) strokeRange(layer, pts, cum, tail, head, a.color, 9, T.dark ? 56 : 80);
       strokeRange(layer, pts, cum, tail, head, a.color, 3, 255);
       float hx, hy;
       pointAt(pts, cum, head, hx, hy);
@@ -535,16 +766,93 @@ static bool boxOf(const std::vector<LatLon> &ll, int pad, lv_area_t &out) {
   return out.x2 >= out.x1 && out.y2 >= out.y1;
 }
 
+static uint32_t fxSkew = 0;  // simulator benchmark: runs the animation clock ahead
+// What a frame has to draw again, as a few boxes. Every box handed to the graphics library is drawn on its own
+// (and each time every route is looked at), and it only keeps 32 of them before it gives up and draws the
+// whole screen. So boxes that touch or lie close are joined, and at most DIRTY_MAX are left.
+static constexpr int DIRTY_MAX = 6;
+static std::vector<lv_area_t> dirty;
+static long areaOf(const lv_area_t &r) { return (long)(r.x2 - r.x1 + 1) * (r.y2 - r.y1 + 1); }
+static lv_area_t joined(const lv_area_t &a, const lv_area_t &b) {
+  return {std::min(a.x1, b.x1), std::min(a.y1, b.y1), std::max(a.x2, b.x2), std::max(a.y2, b.y2)};
+}
+static void dirtyAdd(const lv_area_t &r) {
+  for (auto &d : dirty) {
+    lv_area_t u = joined(d, r);
+    if (areaOf(u) <= areaOf(d) + areaOf(r) + 1500) {  // they overlap or nearly touch: one box costs no more than two
+      d = u;
+      return;
+    }
+  }
+  dirty.push_back(r);
+  while ((int)dirty.size() > DIRTY_MAX) {  // too many: join the two that waste the least
+    size_t bi = 0, bj = 1;
+    long best = -1;
+    for (size_t x = 0; x < dirty.size(); x++)
+      for (size_t y = x + 1; y < dirty.size(); y++) {
+        long waste = areaOf(joined(dirty[x], dirty[y])) - areaOf(dirty[x]) - areaOf(dirty[y]);
+        if (best < 0 || waste < best) best = waste, bi = x, bj = y;
+      }
+    dirty[bi] = joined(dirty[bi], dirty[bj]);
+    dirty.erase(dirty.begin() + bj);
+  }
+}
 static void fxTimer(lv_timer_t *) {
   if (!visible) return;
-  fxNow = lv_tick_get();
-  if (anims.empty() && pulses.empty()) return;
+  fxNow = lv_tick_get() + fxSkew;
+  static uint32_t lastFrame = 0, quietSince = 0;
+  static int slowFrames = 0;
+  uint32_t gap = lastFrame ? fxNow - lastFrame : 0;
+  lastFrame = fxNow;
+  if (anims.empty() && pulses.empty()) {
+    slowFrames = 0;
+    return;
+  }
+  // this timer is due every 33 ms; when drawing can't keep up, the gaps grow
+  slowFrames = gap > 160 && gap < 5000 ? slowFrames + 1 : 0;
+  bool was = lean;
+  if (!lean && slowFrames >= 4) {
+    lean = true;
+    quietSince = 0;
+  } else if (lean) {
+    if ((int)anims.size() > LEAN_LINES) quietSince = 0;
+    else if (!quietSince) quietSince = fxNow ? fxNow : 1;
+    else if (fxNow - quietSince > 8000) lean = false;
+  }
+  if (lean != was) lv_obj_invalidate(fx);  // glows go or come back everywhere
+  dirty.clear();
+  lv_area_t co;
+  lv_obj_get_coords(fx, &co);
+  std::vector<lv_point_precise_t> pts;
+  std::vector<float> cum;
+  // the box around the route between two distances along it, with room for the glow and the head's dot
+  auto invalidateRange = [&](float d0, float d1) {
+    float x, y, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    auto take = [&](float px, float py) {
+      x0 = std::fmin(x0, px);
+      y0 = std::fmin(y0, py);
+      x1 = std::fmax(x1, px);
+      y1 = std::fmax(y1, py);
+    };
+    pointAt(pts, cum, d0, x, y);
+    take(x, y);
+    pointAt(pts, cum, d1, x, y);
+    take(x, y);
+    for (size_t k = 0; k < pts.size(); k++)
+      if (cum[k] > d0 && cum[k] < d1) take(pts[k].x, pts[k].y);
+    lv_area_t r = {(int32_t)x0 - 12, (int32_t)y0 - 12, (int32_t)x1 + 12, (int32_t)y1 + 12};
+    r.x1 = std::max(r.x1, co.x1);
+    r.y1 = std::max(r.y1, co.y1);
+    r.x2 = std::min(r.x2, co.x2);
+    r.y2 = std::min(r.y2, co.y2);
+    if (r.x2 >= r.x1 && r.y2 >= r.y1) dirtyAdd(r);
+  };
   for (size_t i = 0; i < anims.size();) {
     Anim &a = anims[i];
-    float prog = (float)(fxNow - a.t0) / a.dur;
-    float fade = prog <= 1 ? 1 : 1 - (prog - 1) * a.dur / 1600.f;
-    if (a.hasBox) lv_obj_invalidate_area(fx, &a.box);
-    if (fade <= 0) {
+    float prog;
+    int step = fadeStep(a, fxNow, &prog);
+    if (step <= 0) {  // faded out: wipe it off the map
+      if (a.hasBox) dirtyAdd(a.box);
       anims.erase(anims.begin() + i);
       continue;
     }
@@ -552,22 +860,107 @@ static void fxTimer(lv_timer_t *) {
       a.pulsed = true;
       if (pulses.size() < MAX_PULSES) pulses.push_back({a.pts.back(), a.color, fxNow, false, {}, false});
     }
+    bool line = !lean || i + LEAN_LINES >= anims.size();
+    if (line != a.hasLine) {  // its faint line goes (or comes back): draw its box again
+      a.hasLine = line;
+      if (a.hasBox) dirtyAdd(a.box);
+    }
+    if (benchOldWay && a.hasBox) lv_obj_invalidate_area(fx, &a.box);  // 3.1.41: the whole box, every frame
     a.hasBox = boxOf(a.pts, 12, a.box);
-    if (a.hasBox) lv_obj_invalidate_area(fx, &a.box);
+    if (benchOldWay) {
+      if (a.hasBox) lv_obj_invalidate_area(fx, &a.box);
+      i++;
+      continue;
+    }
+    screenPts(a.pts, co.x1, co.y1, pts, cum);
+    float L = cum.back(), head = headAt(prog, L);
+    if (prog <= 1.15f) {  // travelling: the head, its glow, and the new piece of line behind it
+      float from = a.lastHead < 0 ? 0 : std::fmin(a.lastHead, head);
+      invalidateRange(std::fmax(0.f, from - GLOW_LEN - 4), std::fmin(L, std::fmax(a.lastHead, head) + 4));
+      a.lastHead = head;
+    } else if (!a.glowGone) {  // arrived: take the glow and the head away
+      a.glowGone = true;
+      invalidateRange(std::fmax(0.f, L - GLOW_LEN - 4), L);
+    }
+    if (step != a.lastStep) {  // one step fainter: the whole line (the first time: nothing is drawn yet anyway)
+      if (a.lastStep >= 0 && a.hasBox) dirtyAdd(a.box);
+      a.lastStep = step;
+    }
     i++;
   }
   for (size_t i = 0; i < pulses.size();) {
     Pulse &p = pulses[i];
-    if (p.hasBox) lv_obj_invalidate_area(fx, &p.box);
+    if (p.hasBox) dirtyAdd(p.box);
     float age = (float)(fxNow - p.t0) / (p.small ? 700 : 1100);
     if (age >= 1) {
       pulses.erase(pulses.begin() + i);
       continue;
     }
     p.hasBox = boxOf({p.ll}, 30, p.box);
-    if (p.hasBox) lv_obj_invalidate_area(fx, &p.box);
+    if (p.hasBox) dirtyAdd(p.box);
     i++;
   }
+  pfFrames++;
+  if (lean) pfLeanFrames++;
+  pfRoutesMax = std::max(pfRoutesMax, (int)anims.size());
+  for (auto &d : dirty) {
+    benchDirty += areaOf(d);
+    pfDirtyPx += (uint32_t)areaOf(d);
+    lv_obj_invalidate_area(fx, &d);
+  }
+}
+
+// Simulator: n routes of several long slanted hops drawn at once, the way a busy mesh fills the map, and the
+// time one redraw of the map takes (the middle of `frames` redraws, in microseconds).
+long mapBenchForTest(int n, int frames, bool keep, bool oldWay, long *lines, long *pixels) {
+  benchOldWay = oldWay;
+  benchLines = benchPixels = benchDirty = 0;
+  anims.clear();
+  pulses.clear();
+  lv_refr_now(nullptr);
+  fxSkew = 0;
+  uint32_t now = lv_tick_get();
+  uint32_t seed = 12345;
+  auto rnd = [&](int lo, int hi) {
+    seed = seed * 1664525u + 1013904223u;
+    return lo + (int)((seed >> 8) % (uint32_t)(hi - lo + 1));
+  };
+  auto add = [&](uint32_t t0) {
+    std::vector<LatLon> pts;
+    int hops = rnd(2, 5);
+    for (int h = 0; h <= hops; h++) {
+      double lat, lon;
+      unproject(cwx - W / 2.0 + rnd(20, W - 20), cwy - H / 2.0 + rnd(20, H - 20), vZ, lat, lon);
+      pts.push_back({lat, lon});
+    }
+    Anim a{};
+    a.pts = pts;
+    a.color = gcol((st::Group)(rnd(0, 4)));
+    a.t0 = t0;
+    a.dur = (uint32_t)std::min(4200, 650 + hops * 520);
+    anims.push_back(a);
+  };
+  // n routes on the map at all times, as on a busy mesh: when one has faded away another sets off
+  for (int i = 0; i < n; i++) add(now - (uint32_t)rnd(0, 3000));
+  long total = 0;
+  for (int f = 0; f < frames; f++) {
+    fxSkew += 33;
+    while ((int)anims.size() < n) add(now + fxSkew);
+    auto t0 = std::chrono::steady_clock::now();
+    fxTimer(nullptr);
+    lv_refr_now(nullptr);
+    total += (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+  }
+  if (!keep) {
+    anims.clear();
+    pulses.clear();
+    fxSkew = 0;
+  }
+  lv_obj_invalidate(fx);
+  benchOldWay = false;
+  if (lines) *lines = frames > 0 ? benchLines / frames : 0;
+  if (pixels) *pixels = frames > 0 ? benchPixels / frames : 0;
+  return frames > 0 ? total / frames : 0;
 }
 
 void mapRoute(const Route &r) {
@@ -1065,6 +1458,9 @@ void mapCreate(lv_obj_t *scr) {
   lv_obj_set_size(bx, 44, 44);
   lv_obj_add_flag(card, LV_OBJ_FLAG_HIDDEN);
 
+  pfWatch(canvas, PF_MAP);
+  pfWatch(fx, PF_ROUTES);
+  pfWatch(feedPanel, PF_PANEL);
   static bool timerUp = false;
   if (!timerUp) {
     timerUp = true;

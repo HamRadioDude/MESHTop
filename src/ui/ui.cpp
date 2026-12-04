@@ -973,8 +973,9 @@ static void showChooser(const char *heading, const Choice *opts, int n, const st
   lv_obj_set_style_radius(card, 14, 0);
   lv_obj_set_style_border_width(card, 1, 0);
   lv_obj_set_style_border_color(card, lv_color_hex(C_LINE), 0);
-  lv_obj_set_style_pad_all(card, 16, 0);
-  lv_obj_set_style_pad_row(card, 10, 0);
+  bool tight = n > 4;  // five choices only fit between the top bar and the tabs with less air around them
+  lv_obj_set_style_pad_all(card, tight ? 12 : 16, 0);
+  lv_obj_set_style_pad_row(card, tight ? 6 : 10, 0);
   lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
   mkLabel(card, F18, C_TEXT, heading);
   for (int i = 0; i < n; i++) {
@@ -986,6 +987,7 @@ static void showChooser(const char *heading, const Choice *opts, int n, const st
     lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
     lv_obj_set_style_border_color(b, lv_color_hex(on ? C_ACC : C_LINE), 0);
     lv_obj_set_style_pad_all(b, 10, 0);
+    if (tight) lv_obj_set_style_pad_ver(b, 6, 0);
     lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(b, 2, 0);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
@@ -1006,11 +1008,13 @@ static void showChooser(const char *heading, const Choice *opts, int n, const st
 void closeChooser() { hide(dsPanel, true); }
 void showDimChoice() {
   static const Choice opts[] = {
-      {"auto", "At night", "When left alone between sunset and sunrise, the screen dims. A touch brings it back."},
-      {"always", "Always", "The screen dims whenever it's left alone, day or night."},
+      {"auto", "Dim at night", "Dims between sunset and sunrise. A touch brings it back."},
+      {"always", "Dim always", "Dims whenever it's left alone, day or night."},
+      {"blanknight", "Screen off at night", "Goes dark between sunset and sunrise. The first touch turns it on."},
+      {"blank", "Screen off always", "Goes dark whenever it's left alone. The first touch turns it on."},
       {"off", "Never", "Always full brightness."},
   };
-  showChooser("Dim the screen when it's left alone", opts, 3, M->cfg.dimMode, [](lv_event_t *e) {
+  showChooser("When the screen is left alone", opts, 5, M->cfg.dimMode, [](lv_event_t *e) {
     hide(dsPanel, true);
     P->setDimMode((const char *)lv_event_get_user_data(e));
     updateDim();
@@ -1690,11 +1694,12 @@ void showScreen(int s) {
   if (s == S_RADIO) radioDirty();
   updateTopBar();
 }
+static const char *const SCREEN_NAMES[] = {"map", "feed", "chan", "mine", "mesh", "status"};
 void showScreenByName(const char *n) {
-  static const char *names[] = {"map", "feed", "chan", "mine", "mesh", "status"};
   for (int i = 0; i < S_COUNT; i++)
-    if (!strcmp(n, names[i])) showScreen(i);
+    if (!strcmp(n, SCREEN_NAMES[i])) showScreen(i);
 }
+const char *screenNameForTest() { return SCREEN_NAMES[curScreen]; }
 
 static double sunAltitude(double lat, double lon, int64_t ms) {
   const double rad = M_PI / 180;
@@ -1710,16 +1715,42 @@ static double sunAltitude(double lat, double lon, int64_t ms) {
   return std::asin(std::sin(lat * rad) * std::sin(dec) + std::cos(lat * rad) * std::cos(dec) * std::cos(ha)) / rad;
 }
 static int lastBacklight = -1;
+// Screen off (3.1.41, "blank" and "blanknight"): the backlight goes out, and an unseen cover over everything
+// takes the touch that wakes the panel, so that touch can't press a button nobody could see.
+static lv_obj_t *blankCover = nullptr;
+static void blankCoverDone(lv_event_t *) {
+  if (blankCover && lastBacklight > 0) lv_obj_add_flag(blankCover, LV_OBJ_FLAG_HIDDEN);
+}
 static void updateDim() {
   int target = 100;
   const std::string &mode = M->cfg.dimMode;
   if (idle && mode != "off") {
     bool night = P->timeValid() && sunAltitude(M->center.lat, M->center.lon, P->nowMs()) < -6;
-    if (mode == "always" || night) target = 22;
+    if (mode == "blank") target = 0;
+    else if (mode == "blanknight") target = night ? 0 : 100;
+    else if (mode == "always" || night) target = 22;
+  }
+  if (target == 0) {
+    if (!blankCover) {
+      blankCover = lv_obj_create(lv_layer_top());
+      lv_obj_remove_style_all(blankCover);
+      lv_obj_set_size(blankCover, LV_PCT(100), LV_PCT(100));
+      lv_obj_add_flag(blankCover, LV_OBJ_FLAG_CLICKABLE);
+      lv_obj_add_event_cb(blankCover, blankCoverDone, LV_EVENT_RELEASED, nullptr);
+      lv_obj_add_event_cb(blankCover, blankCoverDone, LV_EVENT_PRESS_LOST, nullptr);
+    }
+    lv_obj_remove_flag(blankCover, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(blankCover);
   }
   if (target != lastBacklight) {
     lastBacklight = target;
     P->setBacklight(target);
+  }
+  // Lit again: the cover goes when the finger that woke the panel lifts (blankCoverDone), or here if nothing
+  // is touching the screen (woken by something else).
+  if (target > 0 && blankCover && !lv_obj_has_flag(blankCover, LV_OBJ_FLAG_HIDDEN)) {
+    lv_indev_t *in = lv_indev_get_next(nullptr);
+    if (!in || lv_indev_get_state(in) != LV_INDEV_STATE_PRESSED) lv_obj_add_flag(blankCover, LV_OBJ_FLAG_HIDDEN);
   }
 }
 void touched() {}
@@ -1846,6 +1877,8 @@ static void rebuildUi(bool day) {
   setPalette(day);
   mapResetObjects();
   lv_obj_clean(lv_layer_top());
+  blankCover = nullptr;  // it lived on the top layer; updateDim() makes a new one (and the screen may be off right now)
+  lastBacklight = -1;    // so updateDim() below sets the backlight and the cover again
   lv_obj_clean(scr);
   feedRows.clear();
   chanRows.clear();
@@ -1861,6 +1894,7 @@ static void rebuildUi(bool day) {
   feedDirty = chanListDirty = msgDirty = mineDirty = obsDirty = mapFeedDirty = true;
   mapMarkDirty();
   updateTopBar();
+  updateDim();
 }
 static void applyTheme(bool day) {
   if (day != dayMode()) rebuildUi(day);

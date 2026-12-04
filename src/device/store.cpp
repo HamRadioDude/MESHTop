@@ -1,4 +1,5 @@
 #include "store.h"
+#include "core/server.h"
 
 #include <Preferences.h>
 
@@ -36,7 +37,7 @@ void load(DeviceCfg &c, Lists &l) {
   Preferences p;
   p.begin("scopething", true);
   st::Settings &s = c.s;
-  s.server = getS(p, "server", s.server);
+  s.server = st::cleanServer(getS(p, "server", s.server));  // saved before 3.1.41: may be a pasted page address
   s.area = getS(p, "area", s.area);
   s.radiusMi = p.getInt("radius", s.radiusMi);
   s.watchRepeater = getS(p, "rpt", s.watchRepeater);

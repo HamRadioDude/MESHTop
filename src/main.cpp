@@ -28,6 +28,7 @@
 SET_LOOP_TASK_STACK_SIZE(14 * 1024);
 
 #include "app/demo.h"
+#include "core/stamp.h"
 #include "app/platform.h"
 #include "app/radio_bridge.h"
 #include "core/model.h"
@@ -485,6 +486,16 @@ static void radioOnlySync(bool force) {
   }
 }
 
+// A nod to Michigan's own Physicsduck: on the Michigan CoreScope, the first time the live feed comes up after
+// power-on, the panel asks his question once. The phrase, a test tube and a duck: no name, no picture.
+static void michiganHello() {
+  static bool said = false;
+  if (said || model.cfg.demo || !model.cfg.useCoreScope || net::conn() != st::CONN_LIVE) return;
+  if (model.cfg.server.find("corescope.timmins.net") == std::string::npos) return;
+  said = true;
+  ui::radioResult(true, "Wanna see something cool? \xF0\x9F\xA7\xAA\xF0\x9F\xA6\x86");
+}
+
 // CoreScope and radio both on, but CoreScope not live for a while (no Wi-Fi, no CoreScope in your area, server
 // down): the map uses your radio's contacts and what it hears until CoreScope is live again.
 using lim::FALLBACK_AFTER_MS;
@@ -502,7 +513,7 @@ static void checkRadioFallback() {
     }
     return;
   }
-  if (!notLiveSince) notLiveSince = millis() | 1;
+  if (!notLiveSince) notLiveSince = st::stamp(millis());
   if (model.radioFallback || radio.state != st::R_READY || millis() - notLiveSince < FALLBACK_AFTER_MS) return;
   model.radioFallback = true;
   Serial.println("[main] CoreScope unreachable: map shows what your radio knows");
@@ -610,7 +621,7 @@ static void handle(net::Event *e) {
       if (model.cfg.demo) break;
       for (auto &n : e->nodes) model.upsertNode(n.key, n.name, n.role, n.hasLoc, n.lat, n.lon, n.last);
       if (e->type == EV_NODES && model.directoryReady) {  // background refresh: one redraw when it's done
-        if (!nodesDeferredSince) nodesDeferredSince = millis() | 1;
+        if (!nodesDeferredSince) nodesDeferredSince = st::stamp(millis());
       } else {
         lastNodesChange = millis();  // first load: let the map fill in as pages arrive
       }
@@ -827,9 +838,19 @@ enum { LP_NET, LP_RADIO, LP_TICK, LP_MAP, LP_DEMO, LP_LOG, LP_PUBLISH, LP_BOARD,
 static const char *const LP_NAME[LP_COUNT] = {"network events", "radio data", "radio tick", "map update", "demo",
                                               "log line", "settings publish", "touch", "drawing the screen"};
 static uint32_t lpMax[LP_COUNT] = {0};
+// and, since 3.1.43, how much time each part took altogether, and how many passes of the loop were slow:
+// the longest pass alone says nothing about how the panel feels the rest of the time
+static uint32_t lpSum[LP_COUNT] = {0}, lpPasses = 0, lpDrawOver[3] = {0};  // redraws over 50, 200 and 500 ms
 static inline void lpMark(int part, uint32_t &t0) {
   uint32_t now = millis(), d = now - t0;
   if (d > lpMax[part]) lpMax[part] = d;
+  lpSum[part] += d;
+  if (part == LP_DRAW) {
+    lpPasses++;
+    if (d > 50) lpDrawOver[0]++;
+    if (d > 200) lpDrawOver[1]++;
+    if (d > 500) lpDrawOver[2]++;
+  }
   t0 = now;
 }
 
@@ -951,6 +972,7 @@ void loop() {
     radio.tick();
     maybeRestoreChats();
     checkRadioFallback();
+    michiganHello();
   }
   lpMark(LP_TICK, lp);
   // Keep PSRAM from running out, whether or not a new tile arrives (before 3.1.26 the cache was only trimmed
@@ -1015,6 +1037,20 @@ void loop() {
     }
     Serial.println();
     loopMaxMs = 0;
+    {
+      ui::MapPerf mp;
+      ui::mapPerfTake(mp);
+      Serial.printf("[draw] last 30 s: %u passes; drawing the screen %u ms in all, %u redraws over 50 ms, %u over 200, %u over 500; of that: "
+                    "map picture %u ms (%u times), routes %u ms (%u times, %u lines, up to %d routes at once, %u of %u frames lean, %u kpx asked), "
+                    "traffic panel %u ms (%u times); network events %u ms in all, radio %u ms, map update %u ms\n",
+                    (unsigned)lpPasses, (unsigned)lpSum[LP_DRAW], (unsigned)lpDrawOver[0], (unsigned)lpDrawOver[1], (unsigned)lpDrawOver[2],
+                    (unsigned)mp.mapMs, (unsigned)mp.mapDraws, (unsigned)mp.routesMs, (unsigned)mp.routeDraws, (unsigned)mp.lines, mp.routesMax,
+                    (unsigned)mp.leanFrames, (unsigned)mp.frames, (unsigned)mp.dirtyKpx, (unsigned)mp.panelMs, (unsigned)mp.panelDraws,
+                    (unsigned)lpSum[LP_NET], (unsigned)(lpSum[LP_RADIO] + lpSum[LP_TICK]), (unsigned)lpSum[LP_MAP]);
+      memset(lpSum, 0, sizeof lpSum);
+      lpPasses = 0;
+      memset(lpDrawOver, 0, sizeof lpDrawOver);
+    }
     memset(lpMax, 0, sizeof lpMax);
   }
   lpMark(LP_LOG, lp);

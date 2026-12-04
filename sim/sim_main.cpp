@@ -43,7 +43,18 @@ static void desktopConfig(int argc, char **argv);  // reads meshtop-desktop.txt 
 #define MESHTOP_H 480
 #endif
 alignas(64) static uint16_t fb[MESHTOP_W * MESHTOP_H];
-static void flush(lv_display_t *d, const lv_area_t *, uint8_t *) { lv_display_flush_ready(d); }
+// MESHTOP_STRIPS=1: draw the way the panel does, in strips of 12 lines that are copied into the picture
+// (the normal simulator draws straight into the whole picture). Code that works on the strip itself, like the
+// route lines since 3.1.44, has to be right for both.
+static bool simStrips = false;
+alignas(64) static uint16_t stripBuf[MESHTOP_W * 12];
+static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
+  if (simStrips) {
+    int w = a->x2 - a->x1 + 1;
+    for (int y = a->y1; y <= a->y2; y++) memcpy(&fb[y * MESHTOP_W + a->x1], px + (size_t)(y - a->y1) * w * 2, (size_t)w * 2);
+  }
+  lv_display_flush_ready(d);
+}
 
 static const int TOP = 40;
 static int tapX = -1, tapY = -1, tapLeft = 0;
@@ -350,6 +361,12 @@ static void run(uint32_t ms) {
     lv_timer_handler();
   }
 }
+static void shot(const char *name);
+static void shotBench() {  // a picture of the busy map, to compare how the lines look
+  ui::mapBenchForTest(24, 60, true);
+  lv_refr_now(nullptr);
+  shot("bench-busy-map");
+}
 static void tap(int x, int y) {
   tapX = x;
   tapY = y;
@@ -444,7 +461,9 @@ int main(int argc, char **argv) {
   lv_tick_set_cb(simTick);
   lv_display_t *disp = lv_display_create(MESHTOP_W, MESHTOP_H);
   lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
-  lv_display_set_buffers(disp, fb, nullptr, sizeof fb, LV_DISPLAY_RENDER_MODE_DIRECT);
+  simStrips = getenv("MESHTOP_STRIPS") != nullptr;
+  if (simStrips) lv_display_set_buffers(disp, stripBuf, nullptr, sizeof stripBuf, LV_DISPLAY_RENDER_MODE_PARTIAL);
+  else lv_display_set_buffers(disp, fb, nullptr, sizeof fb, LV_DISPLAY_RENDER_MODE_DIRECT);
   lv_display_set_flush_cb(disp, flush);
   lv_indev_t *in = lv_indev_create();
   lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
@@ -548,8 +567,52 @@ int main(int argc, char **argv) {
     tap(560, 300);
     run(600);
     check(dimmed && !ui::isIdle() && plat.backlight == 100, "idle goes back to the map and dims; a touch brings it back");
+    // screen off (3.1.41): the backlight goes out; the touch that wakes it presses nothing (here it lands on a
+    // tab button, which must not open), and the next touch works as usual
+    model.cfg.dimMode = "blank";
+    run(1500);  // a touch in the last second counts as "in use"
+    ui::goIdleNow();
+    run(600);
+    bool dark = ui::isIdle() && plat.backlight == 0;
+    std::string before = ui::screenNameForTest();  // "map": idle goes there
+    tap(MESHTOP_W / 4, MESHTOP_H - 15);  // the FEED tab
+    run(700);
+    bool wokeOnly = !ui::isIdle() && plat.backlight == 100 && ui::screenNameForTest() == before;
+    tap(MESHTOP_W / 4, MESHTOP_H - 15);  // the FEED tab
+    run(700);
+    bool thenWorks = ui::screenNameForTest() != before;
+    check(dark && wokeOnly && thenWorks, "screen off: backlight out, first touch only wakes, the next one works");
+    if (!(dark && wokeOnly && thenWorks)) printf("  dark %d wokeOnly %d thenWorks %d (screen %s -> %s)\n", dark, wokeOnly, thenWorks, before.c_str(), ui::screenNameForTest());
+    ui::showScreenByName("map");
+    run(1500);
+    // the theme changing while the screen is off rebuilds every screen: the cover must come back with it
+    // (in 3.1.41's first draft it was freed there and the next second's timer read it: found by this check)
+    std::string themeWas = model.cfg.theme;
+    ui::goIdleNow();
+    run(300);
+    ui::toggleTheme();
+    run(2500);
+    bool stillDark = ui::isIdle() && plat.backlight == 0;
+    std::string scr0 = ui::screenNameForTest();
+    tap(MESHTOP_W / 4, MESHTOP_H - 15);
+    run(700);
+    check(stillDark && plat.backlight == 100 && ui::screenNameForTest() == scr0, "screen off survives a theme change; the wake touch still presses nothing");
+    ui::toggleTheme();
+    model.cfg.theme = themeWas;
+    run(1500);
     model.cfg.dimMode = dimWas;
     run(300);
+  }
+  if (getenv("MESHTOP_BENCH")) {  // MESHTOP_BENCH=1 ./sim/build/scopething-sim : how long the map takes to redraw
+    ui::showScreenByName("map");
+    run(500);
+    for (int n : {6, 12, 24, 36}) {
+      long l0, p0, l1, p1;
+      long t0 = ui::mapBenchForTest(n, 90, false, true, &l0, &p0), t1 = ui::mapBenchForTest(n, 90, false, false, &l1, &p1);
+      printf("BENCH %2d routes at once, a frame: before %5ld us, %4ld lines, %7ld pixels of line boxes | now %5ld us, %4ld lines, %7ld pixels\n", n, t0, l0, p0, t1, l1, p1);
+    }
+    shotBench();
+    return 0;
   }
   ui::openAlerts();
   run(400);

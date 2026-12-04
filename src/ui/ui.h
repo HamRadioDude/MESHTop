@@ -34,6 +34,17 @@ void myNodesChanged();
 void observersChanged();
 void searchChanged();    // server search results merged into the directory
 void showScreenByName(const char *name);  // simulator / screenshots
+const char *screenNameForTest();         // simulator: the screen that is showing
+// What drawing the map cost since the last call (3.1.43, for the [draw] log line): milliseconds spent drawing the
+// map picture, the routes and the traffic panel, how often each was drawn, lines handed to the renderer,
+// animation frames (and how many of them in the reduced "lean" drawing), most routes on the map at once,
+// thousands of pixels asked to be drawn again for the routes.
+struct MapPerf {
+  uint32_t mapMs, routesMs, panelMs, mapDraws, routeDraws, panelDraws, lines, frames, leanFrames, dirtyKpx;
+  int routesMax;
+};
+void mapPerfTake(MapPerf &out);
+long mapBenchForTest(int routes, int frames, bool keep = false, bool oldWay = false, long *lines = nullptr, long *pixels = nullptr);  // simulator: microseconds for one map redraw with that many routes
 void openFind(const char *query);
 void openAlerts();
 bool tabShown(int screen);  // simulator: is this tab on the bar (0 MAP, 1 FEED, 2 CHATTER, 3 MY NODES, 4 MESH, 5 STATUS)

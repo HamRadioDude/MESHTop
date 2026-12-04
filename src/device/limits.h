@@ -45,6 +45,8 @@ constexpr int NODE_PAGE = 100;
 constexpr size_t TILE_MIN_INTERNAL = 20000;
 // If tile downloads have waited for internal RAM this long, the idle CoreScope connection is closed to free it.
 constexpr uint32_t TILE_WAIT_RESCUE_MS = 3 * 60 * 1000;
+// How long one tile download waits for internal RAM to come back before it is put off (3.1.41).
+constexpr uint32_t TILE_GATE_WAIT_MS = 2500;
 
 // ---- distances and times
 // Nodes kept from CoreScope: your radius plus this, so repeaters just outside still get names on paths.

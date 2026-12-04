@@ -2,6 +2,7 @@
 // downloading, and the card worker task. Split from net.cpp in 3.1.21 with no change in behaviour.
 // What the two halves share is declared in net_int.h.
 #include "net.h"
+#include "core/stamp.h"
 #include "net_int.h"
 #include "core/chatlog.h"
 
@@ -379,7 +380,7 @@ static uint16_t *decodeTile(const std::vector<uint8_t> &data, bool invert, bool 
     if (noMem) {  // rare: say how broken-up PSRAM is (walking the heap is slow, so only here)
       static uint32_t last = 0;
       if (!last || millis() - last > 60000) {
-        last = millis() | 1;
+        last = st::stamp(millis());
         Serial.printf("[tile] decoder short of memory: psram free %u, largest piece %u\n",
                       (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
@@ -547,19 +548,38 @@ void doTile(const Req &r, bool online) {
   // Not enough internal RAM for another secure connection: skip this tile for now rather than starve Wi-Fi and
   // Bluetooth. The map asks for it again later. If that goes on for minutes, close the idle CoreScope connection
   // (it opens again on its next call) so tiles aren't held back for good. Seen in 3.1.16: they never came back.
-  static uint32_t lowSince = 0;
+  // 3.1.41: the shortage is usually over in a second or two (a burst of Wi-Fi traffic, another download being
+  // read), so wait a little for it to pass before giving up on this tile. Until then every tile asked for in
+  // that moment was refused at once, and CARTO's own tiles could stay away for as long as the panel was busy.
+  // The "minutes" above are counted from the first refusal of a run (a run ends after a minute without one).
+  static uint32_t lowSince = 0, lowSeen = 0;
+  if (!fromSd && online && !tlsTile.connected() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < lim::TILE_MIN_INTERNAL) {
+    // One wait per shortage, not one per tile: a screenful of tiles would hold the network task for half a minute.
+    static uint32_t waitedAt = 0;
+    if (!waitedAt || millis() - waitedAt > 10000) {
+      for (uint32_t t0 = millis(); millis() - t0 < lim::TILE_GATE_WAIT_MS && r.gen == tileGen;) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= lim::TILE_MIN_INTERNAL) break;
+      }
+      if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < lim::TILE_MIN_INTERNAL) waitedAt = st::stamp(millis());
+    }
+  }
   if (!fromSd && online && !tlsTile.connected() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < lim::TILE_MIN_INTERNAL) {
     static uint32_t lastNote = 0;
-    if (!lowSince) lowSince = millis() | 1;
+    if (lowSince && millis() - lowSeen > 60000) lowSince = 0;  // an old run of refusals: this is a new one
+    lowSeen = millis();
+    if (!lowSince) lowSince = st::stamp(millis());
     if (millis() - lastNote > 10000) {
       lastNote = millis();
-      Serial.printf("[tile] low on memory (internal free %u): tile downloads wait\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+      Serial.printf("[tile] low on memory (internal free %u, largest %u): tile downloads wait\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     }
     if (millis() - lowSince > lim::TILE_WAIT_RESCUE_MS) {
-      lowSince = millis() | 1;  // next try in another few minutes
+      lowSince = st::stamp(millis());  // next try in another few minutes
       size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
       tlsApi.stop();
-      Serial.printf("[tile] tiles waited %u min for memory: closed the idle CoreScope connection (internal free %u -> %u)\n",
+      tlsTile.stop();  // not connected (checked above), but a connection the far end closed can still hold its memory
+      Serial.printf("[tile] tiles waited %u min for memory: closed the idle connections (internal free %u -> %u)\n",
                     (unsigned)(lim::TILE_WAIT_RESCUE_MS / 60000), (unsigned)before, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     }
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < lim::TILE_MIN_INTERNAL) {

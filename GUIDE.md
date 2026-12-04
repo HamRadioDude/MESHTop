@@ -96,11 +96,12 @@ The panel's own 8 corner screws aren't used. Keep them in case you ever go back 
    address shown into a browser on the same Wi-Fi). On the settings page:
    - **Area**: your city, zip code, or "lat, lon"
    - **Radius**: how many miles around it to watch
-   - **CoreScope server**: pick your region from the list (Chicagoland, CascadiaMesh, Florida Mesh, MSP Mesh, MeshCore CZ,
-     EastMesh). If your area's CoreScope isn't listed, choose **Not listed: enter it here** and type its address.
+   - **CoreScope server**: pick your region from the list (Chicagoland, CascadiaMesh, Florida Mesh, Michigan, MSP Mesh,
+     NashMesh, NodakMesh, MeshCore CZ, Mesh Rheinland, EastMesh). If your area's CoreScope isn't listed, choose **Not listed: enter it here** and
+     type its address: only the server, like `https://analyzer.example.org` (a pasted page address is cut down to it).
      Ask your local mesh group. To check an address, add `/api/observers` to it in a browser: if you see a list
      of observers, MESHtop can use it.
-   - **Time zone**, **theme** (auto day/night), **dimming**, **alerts**
+   - **Time zone**, **theme** (auto day/night), **dimming or screen off when untouched**, **alerts**
    - Press **Save**.
 
 ## 5. Connect your MeshCore radio (optional)

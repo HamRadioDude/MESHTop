@@ -245,6 +245,15 @@ class Model {
   // filters
   static Group groupOfType(const std::string &typeName, std::string &label);
 
+  // tests: the node a hop's prefix stands for, found the quick way (drawers) or by going through all nodes
+  Node *nodeByPrefixForTest(const std::string &prefix, const LatLon &near, bool allNodes) {
+    return allNodes ? nodeByPrefixScan(lowerForTest(prefix), near, nullptr) : nodeByPrefix(prefix, &near);
+  }
+  static std::string lowerForTest(std::string s) {
+    for (char &c : s) c = (char)tolower((unsigned char)c);
+    return s;
+  }
+
  private:
   void trimChats(const std::string &keep);
   // Routes already drawn, so the same one isn't drawn again: each path (kept a minute), and how many per
@@ -263,6 +272,14 @@ class Model {
   int64_t budgetAt_ = 0;
 
   Node *nodeByPrefix(const std::string &prefix, const LatLon *near);
+  Node *nodeByPrefixScan(const std::string &p, const LatLon &ref, const std::vector<int> *only);
+  // Nodes with a position, sorted into 256 drawers by the first byte of their key (3.1.44). A hop in a packet
+  // is the first one to three bytes of a repeater's key, and every hop of every copy of every packet was looked
+  // up by going through all nodes: on NashMesh (775 nodes kept, 28 observers) that took up to half of the
+  // panel's time. Now a lookup opens one drawer of about three nodes.
+  std::vector<std::vector<int>> prefixIdx_;
+  size_t prefixBuiltFor_ = (size_t)-1;
+  bool prefixDirty_ = true;
   void noteHeard(const std::string &key);
   void checkKeywords(const PacketIn &p);
   void checkMentions(const PacketIn &p);

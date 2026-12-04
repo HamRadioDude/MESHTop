@@ -1,6 +1,8 @@
 #include "core/model.h"
 #include "core/textfix.h"
 #include "core/tilemem.h"
+#include "core/server.h"
+#include "core/stamp.h"
 #include "device/limits.h"
 #include <vector>
 #include <algorithm>
@@ -181,6 +183,150 @@ int main() {
            "failed upgrade reported %d; waits between upgrade requests %s\n", wrong, empty, mismarked, noisy, waits ? "ok" : "WRONG");
     if (wrong || empty || mismarked || noisy || !waits) {
       printf("FAIL map tile sources\n");
+      return 1;
+    }
+  }
+  {  // Hop lookup (3.1.44): the quick way must name the same node as going through all of them, always:
+     // after nodes are added, when a node gets its position later, and after the list is emptied and refilled.
+    st::Model m;
+    m.center = {36.16, -86.78};
+    uint32_t seed = 777;
+    auto rnd = [&]() {
+      seed = seed * 1664525u + 1013904223u;
+      return seed >> 8;
+    };
+    auto key = [&]() {
+      static const char *hx = "0123456789abcdef";
+      std::string k;
+      // few different first bytes, so that prefixes collide the way one-byte hops do on a real mesh
+      k += hx[rnd() % 4];
+      k += hx[rnd() % 16];
+      for (int i = 0; i < 62; i++) k += hx[rnd() % 16];
+      return k;
+    };
+    int wrong = 0, asked = 0, found = 0;
+    std::vector<std::string> keys;
+    auto compare = [&]() {
+      for (int q = 0; q < 400; q++) {
+        std::string k = keys[rnd() % keys.size()];
+        size_t len = (size_t[]){2, 2, 4, 6, 1, 3}[rnd() % 6];
+        std::string pre = k.substr(0, len);
+        if (rnd() % 7 == 0) pre[0] = (char)toupper(pre[0]);
+        if (rnd() % 11 == 0) pre = "zz";
+        st::LatLon near = {36.16 + (int)(rnd() % 400) / 100.0 - 2, -86.78 + (int)(rnd() % 400) / 100.0 - 2};
+        st::Node *a = m.nodeByPrefixForTest(pre, near, false), *b = m.nodeByPrefixForTest(pre, near, true);
+        asked++;
+        if (a) found++;
+        if (a != b) wrong++;
+      }
+    };
+    for (int round = 0; round < 3; round++) {
+      for (int i = 0; i < 300; i++) {
+        std::string k = key();
+        keys.push_back(k);
+        bool loc = rnd() % 5 != 0;
+        m.upsertNode(k, "n", "repeater", loc, 36.16 + (int)(rnd() % 600) / 100.0 - 3, -86.78 + (int)(rnd() % 600) / 100.0 - 3, 1);
+        if (i % 50 == 0) compare();
+      }
+      compare();
+      for (int i = 0; i < 60; i++)  // a node heard of without a position gets one later
+        m.upsertNode(keys[rnd() % keys.size()], "", "", true, 36.5, -86.5, 2);
+      compare();
+      if (round == 1) {  // a change of server: the list is emptied and filled again
+        m.nodes.clear();
+        m.nodeIndex.clear();
+        keys.clear();
+        for (int i = 0; i < 300; i++) {
+          std::string k = key();
+          keys.push_back(k);
+          m.upsertNode(k, "n", "repeater", true, 36.0 + (int)(rnd() % 100) / 100.0, -86.9 + (int)(rnd() % 100) / 100.0, 1);
+        }
+        compare();
+      }
+    }
+    printf("hop lookup: %d lookups, %d found a node, quick way differs from the long way %d\n", asked, found, wrong);
+    if (wrong || found < asked / 10) {
+      printf("FAIL hop lookup\n");
+      return 1;
+    }
+  }
+  {  // Time stamps (3.1.41): a wait that has just begun must not look finished. The old stamp (now | 1) was a
+     // millisecond in the future on every even millisecond, and "now - stamp" then came out as four billion.
+    int future = 0, oldFuture = 0, zero = 0, n = 0;
+    for (uint32_t now : {0u, 1u, 2u, 3u, 1000u, 1001u, 71015158u, 71015159u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFEu, 0xFFFFFFFFu}) {
+      n++;
+      uint32_t s = st::stamp(now);
+      if (!s) zero++;
+      if ((uint32_t)(now - s) > 1) future++;  // elapsed time right after stamping: 0 or 1 ms, never "ages ago"
+      if ((uint32_t)(now - (now | 1)) > 120000) oldFuture++;
+    }
+    printf("time stamps: %d times; a fresh stamp looks old %d (the old way: %d), stamp is 0 %d\n", n, future, oldFuture, zero);
+    if (future || zero || !oldFuture) {
+      printf("FAIL time stamps\n");
+      return 1;
+    }
+  }
+  {  // Server address and node list paging (3.1.41). A pasted page address must come down to the server, and a
+     // server that doesn't say "has_more" must still be read to the end (NashMesh: 1,895 nodes, the panel took 100).
+    struct { const char *in, *out; } addr[] = {
+        {"https://analyzer.nashme.sh/live#/live", "https://analyzer.nashme.sh"},
+        {"https://analyzer.nashme.sh/#/live", "https://analyzer.nashme.sh"},
+        {"https://analyzer.nashme.sh/", "https://analyzer.nashme.sh"},
+        {"  https://Analyzer.NashMe.sh/map?x=1  ", "https://analyzer.nashme.sh"},
+        {"HTTPS://corescope.chicagolandmesh.org", "https://corescope.chicagolandmesh.org"},
+        {"https://corescope.chicagolandmesh.org/api/nodes", "https://corescope.chicagolandmesh.org"},
+        {"analyzer.example.org/live", "analyzer.example.org"},
+        {"https://example.org/corescope", "https://example.org/corescope"},
+        {"https://example.org/corescope/live#/live", "https://example.org/corescope"},
+        {"https://example.org/Mesh/", "https://example.org/Mesh"},
+        {"http://192.168.1.50:8080/#/nodes", "http://192.168.1.50:8080"},
+        {"https://mqtt.nodakmesh.org/", "https://mqtt.nodakmesh.org"},
+        {"", ""},
+    };
+    int badAddr = 0;
+    for (auto &a : addr) {
+      std::string got = st::cleanServer(a.in);
+      if (got != a.out || st::cleanServer(got) != got) {
+        badAddr++;
+        printf("  address \"%s\" -> \"%s\", expected \"%s\"\n", a.in, got.c_str(), a.out);
+      }
+    }
+    // Read a list of n nodes page by page from three kinds of server, and count what the panel ends up with.
+    int badPages = 0, cases = 0;
+    for (int kind = 0; kind < 3; kind++)  // 0: says has_more, 1: only gives total, 2: gives neither
+      for (int n : {0, 1, 99, 100, 101, 200, 765, 1895, 2500}) {
+        int loaded = 0, pages = 0;
+        for (; pages < 100; pages++) {
+          int got = std::min(100, n - loaded);
+          loaded += got;
+          st::PageSeen p;
+          p.got = got;
+          p.loaded = loaded;
+          p.pageSize = 100;
+          if (kind == 0) p.hasMoreKnown = true, p.hasMore = loaded < n;
+          if (kind <= 1) p.serverTotal = n;
+          if (!st::morePages(p)) {
+            pages++;
+            break;
+          }
+        }
+        cases++;
+        int most = n / 100 + 2;  // at most one extra request (an empty page) to find the end
+        if (loaded != n || pages > most) {
+          badPages++;
+          printf("  kind %d, %d nodes: loaded %d in %d requests\n", kind, n, loaded, pages);
+        }
+      }
+    // a server whose "total" is wrong must not make the panel ask forever
+    st::PageSeen stuck;
+    stuck.serverTotal = 5000;
+    stuck.got = 0;
+    stuck.loaded = 300;
+    bool stops = !st::morePages(stuck);
+    printf("server address and node pages: %d addresses, wrong %d; %d lists, wrong %d; an empty page ends it %s\n",
+           (int)(sizeof addr / sizeof addr[0]), badAddr, cases, badPages, stops ? "yes" : "NO");
+    if (badAddr || badPages || !stops) {
+      printf("FAIL server address and node pages\n");
       return 1;
     }
   }

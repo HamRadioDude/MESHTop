@@ -49,7 +49,10 @@ and the panel needs no internet at all. The guide's section 5 has the details.
 
 ### My area's CoreScope server isn't in the list
 On the settings page, choose **Not listed: enter it here** and type its address. Your local mesh group will know
-it. To check an address, add `/api/observers` to it in a browser: if you see a list of observers, MESHtop can
+it. Only the server is needed, like `https://analyzer.example.org`. If you paste the address of a page from your
+browser (`https://analyzer.example.org/live#/live`), MESHtop 3.1.41 and later cut it down to the server for you.
+On 3.1.40 and earlier the extra part must be removed by hand, or the panel shows almost no traffic and keeps
+losing the connection. To check an address, add `/api/observers` to it in a browser: if you see a list of observers, MESHtop can
 use it. To get a server added to the list, open an issue with its address.
 
 ### Where are the case files?
@@ -122,6 +125,10 @@ They can also disagree about which repeater a packet went through. A packet name
 short ID, and several repeaters can share one. Where the two disagree, trust the CoreScope page: it knows
 every node, and MESHtop only loads the nodes inside your Radius.
 
+If MESHtop shows only a small part of the traffic, check two things. The server address must be the server only
+(see "My area's CoreScope server isn't in the list"). And on 3.1.40 and earlier, some servers (NashMesh was
+one) gave the panel only their first 100 nodes; 3.1.41 fixes that.
+
 ### How do I watch a mesh that is far from me?
 On the settings page, set **Area** to a place in that mesh, set **Radius** to cover it (up to 300 miles), and
 pick that mesh's CoreScope server.
@@ -166,9 +173,12 @@ family as separate faces.
 ## The screen
 
 ### Can the screen dim or switch off by itself?
-It can dim. On the settings page, set **Dim the screen when untouched** to *At night* or *Always*. After the
-idle time (**Go back to the map when untouched for**, on the same page) the panel returns to the map and dims.
-A touch brings it back. It does not switch fully off.
+Yes, both. On the settings page, **When untouched** has five choices: dim at night, dim always, turn the screen
+off at night, turn the screen off always, or never. After the idle time (**Go back to the map when untouched
+for**, on the same page; 0 means never) the panel returns to the map and dims or goes dark. A touch brings it
+back. With the screen off, the first touch only turns it on, so you can't press something you couldn't see.
+MESHtop keeps running while the screen is dark. Screen off is new in 3.1.41; the same choice is on the panel
+under STATUS > Dimming.
 
 ### Will the picture burn in?
 The panel is an LCD, which does not burn in the way an OLED screen does.

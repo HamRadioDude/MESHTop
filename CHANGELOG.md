@@ -2,6 +2,96 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## 3.1.44 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+The `[draw]` line of 3.1.43 on NashMesh, with traffic flowing, for each half minute: 4 to 16 seconds went into
+handling packets from the live feed, 4 to 9 seconds into drawing the routes (with never more than 9 on the map
+at once), 2 to 2.7 seconds into the traffic panel, about 1 second into the map picture. The screen got four to
+six frames a second.
+- **Packets are handled much faster.** Each hop in a packet is the first one to three bytes of a repeater's
+  key, and every hop of every copy of every packet (one copy per observer; NashMesh has 28) was looked up by
+  going through all the nodes, 775 of them there. Nodes are now sorted by the first byte of their key, so a
+  lookup looks at about three. A test checks 10,000 lookups against the old way: the same node every time.
+- **Routes are drawn by MESHtop itself.** The log showed the graphics library needs about 0.6 ms for every
+  line it is handed, however short, and it was handed 6,000 to 15,000 every half minute, because the panel
+  makes its picture in strips of 12 lines and every line is handed over again for each strip it crosses.
+  The lines are now blended straight into the strip. Square ends instead of round ones is the only
+  difference, and at these widths it can't be seen. The simulator can now draw in strips like the panel
+  (`MESHTOP_STRIPS=1`): the picture is the same, pixel for pixel, as when it draws the whole picture at once.
+- **New servers in the list:** Michigan (corescope.timmins.net) and Mesh Rheinland (Germany). Checked: node
+  list, observers and channels.
+- On the Michigan server, the first time the live feed comes up after power-on, the panel asks a question
+  that people from Michigan may recognise.
+- Not done yet: the traffic panel (2 to 2.7 seconds of every 30). Next, once the log shows what the two changes
+  above leave.
+- Everything in 3.1.43 is included, with its `[draw]` log line.
+
+## 3.1.43 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+A log of 3.1.42 on NashMesh: the map is as slow as before (the longest redraw in each half minute is still 0.5
+to 1.4 seconds). So the route lines were not what takes the time, or not most of it.
+- **New log line `[draw]`, every 30 seconds:** how long the screen took to draw in all and how many redraws
+  were slow, split into the map picture, the routes and the traffic panel, with how many routes were on the
+  map at once and whether the reduced drawing was on; and the time spent on network events, the radio and
+  map updates. Nothing else is changed: this build is for finding where the time goes.
+- Also seen in that log: the screen task's spare stack went from 7.5 KB to 3.9 KB. Not a problem yet, to be
+  watched.
+- Everything in 3.1.42 is included.
+
+## 3.1.42 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+3.1.41 on the NashMesh server: everything loaded and the feed stayed up, but the map was laggy. The log shows
+one redraw of the screen taking about a second, with about 30 routes on the map at once.
+- **The map draws routes with far less work.** Every route's whole box was drawn again 30 times a second,
+  although while a packet travels only the piece around its head changes. Now only that piece is drawn; the
+  fading of the line happens in 8 steps and the whole line is drawn again only at a step. The boxes to draw
+  are joined into at most six. Long slanted lines are handed to the renderer as short pieces, because it
+  works through the whole box around a line: a 400-pixel diagonal was 80,000 pixels of work.
+  In the simulator, with 36 routes at once, the renderer gets 480,000 pixels of line boxes a frame, was
+  2,750,000. How much faster that is on the panel is not measured yet.
+- **If frames still come slowly, the map draws less:** only the newest 10 routes keep their faint line and
+  the wide glow behind each head is left out. Heads and their bright tails still show every packet. This is
+  decided from the time between frames on the panel itself and ends when the map has been quiet for a while.
+- Everything in 3.1.41 is included.
+
+## 3.1.41 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+Found with a user's report about the NashMesh server (issue 9) and a log from a panel pointed at it.
+- **Fixed: only the first 100 nodes were loaded from some servers.** The panel read the node list page by page
+  and stopped when the server's answer had no "has_more" field. NashMesh's answers have none (it gives the size
+  of the whole list instead), so the panel took 100 of its 1,895 nodes and could place only a small part of the
+  traffic on the map. It now reads on until it has the whole list. The log line shows it:
+  `[nodes] page 0: 100 nodes (so far 100 of 1895, ...)`.
+- **A pasted page address is cut down to the server.** `https://analyzer.nashme.sh/live#/live` (the Live page
+  in a browser) becomes `https://analyzer.nashme.sh`, when saving and for an address saved earlier. Before,
+  the panel added its own paths to the page address, so the node list failed. A user with such an address also
+  reported the live feed dropping every 40 seconds; that fits a feed connected to a path the server ignores,
+  but it was not confirmed. A server that really lives under a path
+  (`https://example.org/corescope`) is kept.
+- **New servers in the list:** NashMesh (Nashville, TN) and NodakMesh (North Dakota). Checked: node list,
+  observers and channels. Their live feeds could not be checked from a desk.
+- **New: the screen can turn off when untouched.** Settings page, "When untouched": dim at night, dim always,
+  turn the screen off at night, turn the screen off always, or never. Also on the panel under STATUS > Dimming.
+  With the screen off, the first touch only turns it back on. The time is the existing "Go back to the map when
+  untouched for" setting.
+- **Fixed: "CoreScope unreachable" came up the moment the live feed blinked.** It is meant to wait two minutes
+  without the feed. A mistake in how the wait's start was stored made it look 49 days old half the time, so
+  the wait was over as it began. Each "live again" then asked for every saved node's health again, which used
+  up internal memory and made the feed blink again. A log on NashMesh shows the two messages alternating
+  within seconds. The same mistake printed "tiles waited 3 min for memory" (and closed a CoreScope connection)
+  at the first shortage.
+- **"CoreScope unreachable" on a slow server:** the live feed now starts after the first page of the node list,
+  not the last. On NashMesh a page took 5 to 17 seconds, the whole list takes minutes, and two minutes without
+  the feed showed as unreachable while the panel was only loading.
+- **Nodes a server doesn't know are not asked for again** for an hour, or until the server is changed. My Nodes
+  asked for each saved node's health every time the feed came back: after a change of server that was seven
+  secure connections in a row, all answered "not found", with internal memory down to 8 KB.
+- **Internal memory: the reserve is 48 KB, was 32 KB. It gained about 1 KB, not 16.** The idea was that the
+  reserve is the whole margin (34 KB free at rest on 3.1.40, used down to 507 bytes after a change of server).
+  The first log of this build shows 35 KB free at rest: the permanent users of internal memory took up the
+  extra reserve. It does no harm, and the low points still need another fix.
+- **Map tiles and memory:** a tile download that finds internal memory short now waits up to 2.5 seconds for it
+  to come back instead of giving up at once (in 3.1.40 CARTO's own tiles stopped arriving while the panel was
+  busy). The "waited 3 min" step now also clears a tile connection the far end has closed.
+- Not tested on a panel before this build was sent: all of the above was checked in the simulator and the unit
+  tests only. The memory reserve in particular needs a day's log.
+
 ## 3.1.40 (CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
 - **New: CARTO for the day map too.** With a CARTO key, tick "Use CARTO for the day map too" on the settings
   page and the day map is CARTO's light map instead of OpenStreetMap. It works like the night map: tiles are
