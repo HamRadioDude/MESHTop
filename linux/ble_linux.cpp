@@ -25,7 +25,9 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <climits>
+#include <condition_variable>
 #include <cstdlib>
 #include <deque>
 #include <map>
@@ -88,7 +90,7 @@ bool poll(Event *&e) {
 }
 uint32_t droppedFrames() { return dropped; }
 
-// The radio thread's event loop (Bluetooth) sleeps on this; write(), configure() and forget() wake it.
+// The radio thread's event loop (Bluetooth) sleeps on this; write(), configure(), forget() and stop() wake it.
 int wakeFd() {
   static const int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   return fd;
@@ -329,6 +331,21 @@ static Choice choose(const std::string &setting) {
 // Asked by the Bluetooth link while no radio is connected over it: would we use USB now?
 static bool usbWanted() { return choose(settings().name).usb; }
 
+// ---- MESHtop quitting. Bluetooth closes its link as it does when the radio is switched off
+// (radio_ble.cpp's finish(): Disconnect, StopDiscovery, UnregisterAgent, up to 3 s for BlueZ to answer);
+// USB just closes the port. The radio thread then ends, and stop() stops waiting.
+std::atomic<bool> stopReq{false};
+static std::mutex stopMtx;
+static std::condition_variable stopDone;
+static bool started = false, ended = false;  // the radio thread (under stopMtx)
+
+bool stop(uint32_t waitMs) {
+  stopReq = true;
+  wake();
+  std::unique_lock<std::mutex> g(stopMtx);
+  return stopDone.wait_for(g, std::chrono::milliseconds(waitMs), [] { return !started || ended; });
+}
+
 // ---- the radio thread
 static void task() {
   bool wasOn = false;
@@ -337,7 +354,7 @@ static void task() {
   uint32_t pauseFrom = 0, pauseMs = 0;
   std::string said;                // the last "using ..." line, so the log only says it when it changes
   std::vector<std::string> unpair; // Bluetooth radios Forget dropped while on USB: BlueZ removes them later
-  for (;;) {
+  while (!stopReq) {  // runSerial() and runBle() return when they see it too
     Settings s = settings();
     if (forgetReq.exchange(false)) {  // Bluetooth handles its own; this is Forget pressed while on USB
       std::string a = forgetSavedRadio();
@@ -382,10 +399,19 @@ static void task() {
       pauseMs = 0;
     }
   }
+  {
+    std::lock_guard<std::mutex> g(stopMtx);
+    ended = true;
+  }
+  stopDone.notify_all();
 }
 
 void start() {
   wakeFd();  // made before the UI thread can race to make it
+  {
+    std::lock_guard<std::mutex> g(stopMtx);
+    started = true;
+  }
   std::thread(task).detach();
 }
 

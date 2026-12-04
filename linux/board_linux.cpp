@@ -25,6 +25,8 @@
 
 #include <Arduino.h>
 
+#include "paths.h"
+
 namespace board {
 
 static constexpr int W = 800, H = 480;
@@ -246,9 +248,8 @@ void loop() {
   while (SDL_PollEvent(&e)) {
     switch (e.type) {
       case SDL_QUIT:  // the window was closed, or SIGINT/SIGTERM (systemd stopping us)
-        // Settings are already on disk (each save writes its file), so a quick exit loses nothing.
         Serial.println("[board] window closed");
-        std::_Exit(0);
+        lx::quit(0);  // closes the radio link first
       case SDL_WINDOWEVENT:
         if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_EXPOSED) layout();
         break;
@@ -257,7 +258,7 @@ void loop() {
         fbDirty = true;
         break;
       case SDL_KEYDOWN:
-        if (e.key.keysym.sym == SDLK_q && (e.key.keysym.mod & KMOD_CTRL)) std::_Exit(0);
+        if (e.key.keysym.sym == SDLK_q && (e.key.keysym.mod & KMOD_CTRL)) lx::quit(0);
         if (e.key.keysym.sym == SDLK_F11) {
           bool full = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP;
           SDL_SetWindowFullscreen(win, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);

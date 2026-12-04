@@ -145,7 +145,7 @@ SerialEnd runSerial(const std::string &port, bool check) {
   };
 
   for (;;) {
-    if (!settings().on) {
+    if (!settings().on || stopReq) {  // switched off, or MESHtop is quitting (stop())
       close(fd);
       return end;
     }

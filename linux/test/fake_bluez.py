@@ -12,8 +12,19 @@ radio still has that key). A radio that was reset or reflashed, or another devic
 has bonded true and key_ok false: Connect() connects, then the link ends with Device1.Disconnected
 reason org.bluez.Reason.Authentication, as when LE encryption with a stale key fails.
 
+A radio with "connected": true has a link up when the stand-in starts, as BlueZ keeps one after the program
+that made it has gone (Restart() drops it, as a BlueZ restart does). A connected radio doesn't advertise,
+so a scan hears it only once the link is down.
+
+Who is listening to a radio shows on its notification characteristic, as on a Pi (BlueZ 5.82, T1000-E):
+NotifyAcquired is true while a program holds the socket AcquireNotify gave it, and goes false when that
+socket closes (the program let go, or died: the link itself stays up); Notifying is true from StartNotify
+until StopNotify, or until the program that asked leaves the bus. A link from before has neither.
+
 Config "fail": {"GetManagedObjects": n, "RegisterAgent": n} refuses the first n calls of each, and
 "power_error": "Failed" refuses to switch the adapter on (as when rfkill blocks it) until SetPowerError("").
+"disconnect_reply_ms": n holds Device1.Disconnect (the link going down, and the answer) back n ms;
+"objects_delay_ms": n holds GetManagedObjects' answer (as it was when asked) back n ms.
 PowerOff(n) switches the adapter off from outside MESHtop, saying Powered false n times.
 
 It never prints or records a passkey's value, only whether it was right.
@@ -72,6 +83,7 @@ class Radio:
         self.key_ok = c.get("key_ok", True)  # the radio's end: it still has the key BlueZ has
         self.notify_error = c.get("notify_error")  # e.g. "NotAuthorized": AcquireNotify and StartNotify fail so
         self.in_range = c.get("in_range", True)
+        self.linked = c.get("connected", False)  # a link from before the stand-in started (see the top)
 
 
 class World:
@@ -86,6 +98,7 @@ class World:
         self.passkeys = []  # {"addr": ..., "ok": bool, "agent": "caller"|"default"}
         self.registrations = []  # every RegisterAgent: {"daemon": n, "capability": ...}
         self.default_requests = 0
+        self.listings = 0  # GetManagedObjects calls answered
         self.pair_in_progress = ""
         self.daemon = None
         self.daemons = 0
@@ -106,12 +119,16 @@ class World:
             "passkeys": self.passkeys,
             "registrations": self.registrations,
             "default_requests": self.default_requests,
+            "listings": self.listings,
             "pair_in_progress": self.pair_in_progress,
             "agents": [{"sender": s, "path": p} for s, (p, _) in d.agents.items()] if d else [],
             "running": d is not None,
             "daemons": self.daemons,
             "connected": [a for a, dev in (d.devices.items() if d else []) if dev.props.get("Connected")],
             "notify_mode": {a: dev.notify_mode() for a, dev in (d.devices.items() if d else [])},
+            # what BlueZ shows of it: [NotifyAcquired, Notifying] on the radio's notification characteristic
+            "listening": {a: [bool(dev.tx.props["NotifyAcquired"]), bool(dev.tx.props["Notifying"])]
+                          for a, dev in (d.devices.items() if d else []) if dev.tx},
             "bonded": [a for a, r in self.radios.items() if r.bonded],
         }
 
@@ -162,11 +179,17 @@ class Root(dbus.service.Object):
         self.d = d
         super().__init__(d.conn, "/")
 
-    @dbus.service.method(OM, out_signature="a{oa{sa{sv}}}")
-    def GetManagedObjects(self):
-        if self.d.w.fault("GetManagedObjects"):  # as the bus does when its policy refuses the call
-            raise dbus.DBusException("Rejected send message", name="org.freedesktop.DBus.Error.AccessDenied")
-        return dbus.Dictionary({dbus.ObjectPath(p): o.managed() for p, o in self.d.objs.items()}, signature="oa{sa{sv}}")
+    @dbus.service.method(OM, out_signature="a{oa{sa{sv}}}", async_callbacks=("ok", "err"))
+    def GetManagedObjects(self, ok=None, err=None):
+        w = self.d.w
+        if w.fault("GetManagedObjects"):  # as the bus does when its policy refuses the call
+            return err(dbus.DBusException("Rejected send message", name="org.freedesktop.DBus.Error.AccessDenied"))
+        w.listings += 1
+        objs = dbus.Dictionary({dbus.ObjectPath(p): o.managed() for p, o in self.d.objs.items()}, signature="oa{sa{sv}}")
+        if w.cfg.get("objects_delay_ms"):
+            GLib.timeout_add(w.cfg["objects_delay_ms"], lambda: ok(objs) and False)
+        else:
+            ok(objs)
 
     @dbus.service.signal(OM, signature="oa{sa{sv}}")
     def InterfacesAdded(self, path, ifaces):
@@ -246,6 +269,8 @@ class Adapter(PObj):
     def heard(self, addr):
         r = self.d.w.radios.get(addr)
         if self.d.w.daemon is self.d and self.props["Discovering"] and r and r.in_range:
+            if r.addr in self.d.devices and self.d.devices[r.addr].props["Connected"]:
+                return False  # a connected radio doesn't advertise: nothing to hear
             if r.addr in self.d.devices:
                 self.d.devices[r.addr].update(RSSI=dbus.Int16(r.rssi))
             else:  # new to BlueZ: announced with its signal level, as InterfacesAdded does
@@ -284,6 +309,7 @@ class Chr(PObj):
         self.dev = dev
         self.sock = None  # our end of an acquired socket pair
         self.watch = None
+        self.notify_owner = None  # StartNotify's caller, watched until it leaves the bus
 
     def acquire(self, mtu):
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -301,6 +327,15 @@ class Chr(PObj):
         if self.sock:
             self.sock.close()
             self.sock = None
+            self.let_go()
+        if self.notify_owner:
+            self.notify_owner.cancel()
+            self.notify_owner = None
+
+    def let_go(self):
+        """The acquired notification socket is closed: nobody holds the characteristic now."""
+        if self.props.get("NotifyAcquired"):
+            self.update(NotifyAcquired=dbus.Boolean(False))
 
     def on_sock(self, fd, cond):
         if cond & GLib.IO_IN:
@@ -312,10 +347,11 @@ class Chr(PObj):
                 if self.iface_uuid() == RX:  # one packet = one write without response
                     self.dev.d.w.writes.append({"via": "fd", "type": "command", "hex": data.hex()})
                 return True
-        # hang-up, error or end of file: MESHtop let go, so the lock is free again
+        # hang-up, error or end of file: MESHtop let go (or died), so the lock is free again
         self.watch = None
         self.sock.close()
         self.sock = None
+        self.let_go()
         return False
 
     def iface_uuid(self):
@@ -331,7 +367,9 @@ class Chr(PObj):
             raise BzError(self.dev.r.notify_error)
         if self.sock or self.props.get("Notifying"):
             raise BzError("NotPermitted")
-        return self.acquire(w.cfg.get("notify_mtu", 247))
+        answer = self.acquire(w.cfg.get("notify_mtu", 247))
+        self.update(NotifyAcquired=dbus.Boolean(True))
+        return answer
 
     @dbus.service.method(CHAR, in_signature="a{sv}", out_signature="hq")
     def AcquireWrite(self, options):
@@ -343,17 +381,25 @@ class Chr(PObj):
             raise BzError("NotPermitted")
         return self.acquire(w.cfg.get("write_mtu", 247))
 
-    @dbus.service.method(CHAR)
-    def StartNotify(self):
+    @dbus.service.method(CHAR, sender_keyword="sender")
+    def StartNotify(self, sender=None):
         self.dev.d.w.calls.append(["StartNotify", self.dev.r.addr, ""])
         if self.dev.r.notify_error:
             raise BzError(self.dev.r.notify_error)
         if self.sock:
             raise BzError("NotPermitted")
         self.update(Notifying=dbus.Boolean(True))
+        if self.notify_owner:
+            self.notify_owner.cancel()
+        self.notify_owner = self.dev.d.conn.watch_name_owner(sender, self.on_notify_owner)
+
+    def on_notify_owner(self, owner):
+        if not owner and self.props.get("Notifying"):  # StartNotify's caller left the bus: BlueZ ends its session
+            self.update(Notifying=dbus.Boolean(False))
 
     @dbus.service.method(CHAR)
     def StopNotify(self):
+        self.dev.d.w.calls.append(["StopNotify", self.dev.r.addr, ""])
         self.update(Notifying=dbus.Boolean(False))
 
     @dbus.service.method(CHAR, in_signature="aya{sv}")
@@ -395,7 +441,7 @@ class Device(PObj):
     def services_up(self):
         w = self.d.w
         svc = PObj(self.d, self.svc_path, SERVICE, {"UUID": dbus.String(NUS), "Primary": dbus.Boolean(True), "Device": dbus.ObjectPath(self.path)})
-        tx_extra = {"Notifying": dbus.Boolean(False)}
+        tx_extra = {"Notifying": dbus.Boolean(False), "NotifyAcquired": dbus.Boolean(False)}
         rx_extra = {}
         if w.cfg.get("mtu_prop") is not None:
             rx_extra["MTU"] = dbus.UInt16(w.cfg["mtu_prop"])
@@ -512,12 +558,23 @@ class Device(PObj):
             GLib.timeout_add(w.cfg.get("auth_fail_ms", 250), self.key_refused)
         ok()
 
-    @dbus.service.method(DEVICE)
-    def Disconnect(self):
-        self.d.w.calls.append(["Disconnect", self.r.addr, ""])
+    @dbus.service.method(DEVICE, async_callbacks=("ok", "err"))
+    def Disconnect(self, ok=None, err=None):
+        """BlueZ answers once the link is down: at once here, or "disconnect_reply_ms" later."""
+        w = self.d.w
+        w.calls.append(["Disconnect", self.r.addr, ""])
         if not self.props["Connected"]:
-            raise BzError("NotConnected")
-        self.drop()
+            return err(BzError("NotConnected"))
+
+        def down():
+            self.drop()
+            ok()
+            return False
+
+        if w.cfg.get("disconnect_reply_ms"):
+            GLib.timeout_add(w.cfg["disconnect_reply_ms"], down)
+        else:
+            down()
 
     @dbus.service.method(DEVICE)
     def CancelPairing(self):
@@ -541,8 +598,11 @@ class Daemon:
         if w.adapter_present:
             self.add_adapter()
         for r in w.radios.values():  # paired devices are known from the start, as BlueZ loads them from disk
-            if r.bonded:
-                self.device(r)
+            if r.bonded or r.linked:
+                dev = self.device(r)
+                if r.linked and self.n == 1:  # the link from before, services and all; a restart drops it
+                    dev.props["Connected"] = dbus.Boolean(True)
+                    dev.services_up()
         self.name = dbus.service.BusName("org.bluez", self.conn)
         w.daemon = self
 

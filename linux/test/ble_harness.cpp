@@ -11,7 +11,9 @@
 //   quiet <type> <ms>            no event of that type for that long
 //   dropped                      droppedFrames(): frames from the radio lost
 //   dropped_out                  frames for the radio lost
-//   quit
+//   stop <ms>                    what MESHtop does as it quits: stop(), waiting at most <ms>; answers
+//                                "ok stopped in <n> ms" or "ok still running after <n> ms"
+//   quit                         leaves at once, without stop(): as MESHtop killed (or before stop()) does
 //
 // HARNESS_SERIAL_DIR: look for USB radios only in that folder (every entry is a port), not in /dev.
 // HARNESS_RFKILL_DIR: read rfkill's switches there, not in /sys/class/rfkill.
@@ -179,6 +181,14 @@ int main() {
       printf("ok %u\n", (unsigned)bleradio::droppedFrames());
     } else if (cmd == "dropped_out") {
       printf("ok %u\n", (unsigned)bleradio::droppedWrites());
+    } else if (cmd == "stop") {
+      uint32_t ms = 0;
+      in >> ms;
+      uint32_t t = millis();
+      bool done = bleradio::stop(ms);
+      t = millis() - t;
+      if (done) printf("ok stopped in %u ms\n", (unsigned)t);
+      else printf("ok still running after %u ms\n", (unsigned)t);
     } else if (cmd == "quit") {
       printf("ok bye\n");
       fflush(stdout);

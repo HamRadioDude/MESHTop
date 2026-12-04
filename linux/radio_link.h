@@ -44,8 +44,15 @@ extern std::atomic<bool> forgetReq;  // forget(): drop the remembered radio
 extern std::atomic<bool> repairReq;
 extern std::atomic<uint32_t> repairAt;
 extern uint32_t repairWindowMs;
-int wakeFd();                        // readable after the UI calls write(), configure() or forget()
+extern std::atomic<bool> stopReq;    // stop(): MESHtop is quitting. Close the link and end the radio thread
+int wakeFd();                        // readable after the UI calls write(), configure(), forget() or stop()
 void drainWake();
+
+// ---- MESHtop quitting (lx::quit() calls this: on the UI thread, or the network task's for Reset Wi-Fi)
+// Closes the radio link and ends the radio thread, waiting at most waitMs for that. True once it has
+// ended (or if it never started). Why it matters: BlueZ keeps a Bluetooth link up after the program
+// that made it has gone, and a connected radio doesn't advertise, so the next start couldn't find it.
+bool stop(uint32_t waitMs);
 
 // ---- the remembered Bluetooth radio ("radio_addr" in the "scopething" settings, as on the panel)
 std::string savedRadio();
@@ -70,9 +77,10 @@ SerialEnd runSerial(const std::string &port, bool check);
 bool bluetoothBuilt();          // false when built without libsystemd (sd-bus)
 extern std::string rfkillDir;  // where rfkill's switches are read (only read): /sys/class/rfkill; tests use their own
 enum class BleEnd { Off, Usb };
-// Runs the Bluetooth link until the radio is switched off, or usbWanted() says USB should take over
-// (asked while no Bluetooth radio is connected, and when the radio name changes). unpair: addresses
-// Forget dropped while on USB, for BlueZ to remove; runBle takes them off the list as it does.
+// Runs the Bluetooth link until the radio is switched off or MESHtop is quitting (Off), or usbWanted()
+// says USB should take over (asked while no Bluetooth radio is connected, and when the radio name
+// changes). unpair: addresses Forget dropped while on USB, for BlueZ to remove; runBle takes them off
+// the list as it does.
 BleEnd runBle(bool (*usbWanted)(), std::vector<std::string> &unpair);
 
 }  // namespace bleradio

@@ -16,6 +16,7 @@
 #include <thread>
 
 #include "paths.h"
+#include "radio_link.h"
 
 SerialPort Serial;
 EspClass ESP;
@@ -64,7 +65,18 @@ int httpPort() {
   int n = p ? atoi(p) : 0;
   return n > 0 && n < 65536 ? n : 8080;
 }
+// Settings are already on disk (each save writes its file), so a quick exit loses nothing, but the radio
+// link is closed first: BlueZ keeps a Bluetooth link up after the program that made it has gone, and a
+// connected radio doesn't advertise, so the next start couldn't find it. That takes as long as BlueZ
+// takes to answer (moments, normally); 4 s at most, so stopping the service never hangs.
+void quit(int code) {
+  if (!bleradio::stop(4000)) Serial.println("[linux] the radio link didn't close within 4 s: quitting anyway");
+  fflush(stdout);
+  std::_Exit(code);
+}
 }  // namespace lx
+
+void EspClass::restart() { lx::quit(3); }  // as before; pi/meshtop.service starts MESHtop again on any exit
 
 void setup();
 void loop();

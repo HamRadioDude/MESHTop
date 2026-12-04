@@ -129,7 +129,7 @@ std::string rfkillBlock() {
 // ---- reading what BlueZ sends. Only the properties we use are read, each only when it has the type
 // BlueZ documents; anything else is skipped and noted, never guessed at.
 struct Props {
-  std::optional<bool> connected, resolved, paired, bonded, powered;
+  std::optional<bool> connected, resolved, paired, bonded, powered, notifying, notifyAcquired;
   std::optional<int16_t> rssi;
   std::optional<uint16_t> mtu;
   std::optional<std::string> address, name, uuid, device, service;
@@ -198,6 +198,8 @@ int readProps(sd_bus_message *m, Props &p) {  // a{sv}
     else if (key == "Paired") r = boolean(p.paired);
     else if (key == "Bonded") r = boolean(p.bonded);
     else if (key == "Powered") r = boolean(p.powered);
+    else if (key == "Notifying") r = boolean(p.notifying);
+    else if (key == "NotifyAcquired") r = boolean(p.notifyAcquired);
     else if (key == "Address") r = text(p.address, "s");
     else if (key == "Name") r = text(p.name, "s");
     else if (key == "UUID") r = text(p.uuid, "s");
@@ -265,6 +267,7 @@ struct Dev {
   std::string name;     // the name it advertises ("" if none)
   bool nus = false;     // advertises the Nordic UART service
   bool paired = false, resolved = false;
+  bool connected = false;  // BlueZ has a link up to it: ours, another program's, or one left behind (see checkLink())
   std::optional<bool> bonded;  // newer BlueZ: Paired can be true for a pairing whose keys weren't kept
   int16_t rssi = -127;
   bool heard = false;   // gave a signal level since the current scan started
@@ -274,6 +277,7 @@ void apply(Dev &d, const Props &p) {
   if (p.address && isAddress(*p.address)) d.address = *p.address;
   if (p.name) d.name = clean(*p.name);
   if (p.uuids) d.nus = std::any_of(p.uuids->begin(), p.uuids->end(), [](const std::string &u) { return lower(u) == NUS_SVC; });
+  if (p.connected) d.connected = *p.connected;
   if (p.paired) d.paired = *p.paired;
   if (p.bonded) d.bonded = *p.bonded;
   if (p.resolved) d.resolved = *p.resolved;
@@ -283,6 +287,22 @@ void apply(Dev &d, const Props &p) {
   }
 }
 bool has(const std::vector<std::string> &v, const char *s) { return std::find(v.begin(), v.end(), s) != v.end(); }
+// Whether a program on this computer is listening to the radio at devPath: BlueZ has its Nordic UART
+// notification characteristic acquired for one (AcquireNotify, as MESHtop does) or notifying for one
+// (StartNotify). BlueZ ends either when that program lets go or dies.
+bool listenedTo(const Objects &objs, const std::string &devPath) {
+  std::set<std::string> nus;  // the radio's Nordic UART service (one, normally)
+  for (auto &[path, ifs] : objs) {
+    auto s = ifs.find("org.bluez.GattService1");
+    if (s != ifs.end() && s->second.uuid && lower(*s->second.uuid) == NUS_SVC && s->second.device && *s->second.device == devPath) nus.insert(path);
+  }
+  for (auto &[path, ifs] : objs) {
+    auto c = ifs.find(CHAR);
+    if (c == ifs.end() || !c->second.uuid || lower(*c->second.uuid) != NUS_TX || !c->second.service || !nus.count(*c->second.service)) continue;
+    if (c->second.notifyAcquired.value_or(false) || c->second.notifying.value_or(false)) return true;
+  }
+  return false;
+}
 
 class Ble {
  public:
@@ -337,7 +357,7 @@ class Ble {
   std::optional<std::string> saidPower_;  // the rfkill block last logged with a failure to switch the adapter on
   Timer adapterRetry_;
   // the last error each repeated call gave, so a lasting failure is logged once, not every few seconds
-  std::string agentErr_, listErr_, filterErr_, scanErr_;
+  std::string agentErr_, listErr_, filterErr_, scanErr_, closeErr_;
   std::map<std::string, Dev> devs_;  // the devices under our adapter, by object path
 
   // finding the radio (the panel's timing: a 5 s scan, then 5 s between scans doubling to 1 min)
@@ -346,6 +366,9 @@ class Ble {
   Timer scanEnd_, nextScan_, nextTry_;  // nextTry_: the pause after a failed connection
   std::string saved_;                   // the paired radio's address, read when each scan starts
   Timer usbCheck_;
+  // a link up to the saved radio that isn't ours (see checkLink())
+  bool checkingLink_ = false;  // its check, or the Disconnect that closes it, is out: no scan until it answers
+  std::string otherLink_;      // the radio's object path while another program on this computer is using it
 
   // the radio we're connecting or connected to
   uint32_t attempt_ = 0;  // one number per attempt, so answers about an abandoned one are ignored
@@ -557,6 +580,11 @@ class Ble {
       Dev &d = devs_[path];
       apply(d, p);
       if (has(gone, "RSSI")) d.heard = false;
+      if (path == otherLink_ && p.connected && !*p.connected) {  // the other program closed its link: the radio is free
+        Serial.printf("[ble] the other program's link to %s is down: looking for the radio\n", savedLabel().c_str());
+        otherDone();
+        if (st_ == St::Idle) nextTry_.off();
+      }
       if (path == devPath_) {
         if (p.connected && !*p.connected) {
           if (st_ == St::Resolving || st_ == St::Setup) return failed(Fail::Connect, "the radio disconnected while connecting");
@@ -608,9 +636,10 @@ class Ble {
     if (busy()) dropLink("Bluetooth stopped", false);
     owner_.clear();
     epoch_++;
-    agentUp_ = agentAsking_ = objectsAsking_ = scanning_ = false;
+    agentUp_ = agentAsking_ = objectsAsking_ = scanning_ = checkingLink_ = false;  // answers still out are ignored now (epoch_)
     adapter_.clear();
     devs_.clear();
+    otherDone();  // BlueZ stopping ended every link
     noBlueZ();
   }
 
@@ -737,6 +766,7 @@ class Ble {
     scanning_ = false;
     adapter_.clear();
     devs_.clear();
+    otherDone();  // its links went with it
     noAdapter();
   }
   void adapterOff() {
@@ -773,8 +803,85 @@ class Ble {
     if (held_) reshow();
     else show(s, t);
   }
+  // A link up to the saved radio while we have none of our own: startScan() runs only when we're idle,
+  // and BlueZ's answer is used only if we still are. A connected radio doesn't advertise, so no scan could
+  // hear it, and BlueZ keeps an LE link up until someone ends it, whether or not a program still uses it
+  // (before this: "isn't in range yet" until the radio itself gave up on the link, 26 minutes once on a
+  // T1000-E). So before each scan, whose link is it? BlueZ says whether a program on this computer is
+  // listening to the radio (listenedTo()):
+  //   - one is (another MESHtop, say): its link is left alone and the user told, and it is looked at again
+  //     every 5 s, so the radio is ours once that program closes its link or dies;
+  //   - none is (an earlier MESHtop killed or crashed, or an older one that didn't close its link on
+  //     quitting): the link is closed, so the radio advertises again, and looked for straight away.
+  // The saved radio only: a link to anything else isn't ours to end. Asked afresh each time (a listing of
+  // BlueZ's objects): the radio's characteristics aren't followed otherwise.
+  void checkLink(const std::string &path) {
+    checkingLink_ = true;
+    std::string addr = devs_[path].address;
+    getObjects([this, path, addr](bool ok, Objects &objs) {
+      checkingLink_ = false;
+      // Still idle and still the saved radio: a link of our own, the adapter going, or Forget meanwhile
+      // changes the question (tick() asks it again).
+      if (st_ != St::Idle || !sameAddr(addr, savedRadio())) return;
+      if (!ok) {  // getObjects() logged why
+        nextTry_.in(5000);
+        return;
+      }
+      bool up = false;
+      if (auto o = objs.find(path); o != objs.end())
+        if (auto dev = o->second.find(DEVICE); dev != o->second.end()) up = dev->second.connected.value_or(false);
+      if (!up) {  // the link went down meanwhile: scan (the next tick)
+        if (auto d = devs_.find(path); d != devs_.end()) d->second.connected = false;
+        return;
+      }
+      if (listenedTo(objs, path)) return leaveAlone(path);
+      closeUnusedLink(path);
+    });
+  }
+  void leaveAlone(const std::string &path) {
+    bool first = otherLink_ != path;
+    if (first) Serial.printf("[ble] %s is connected to another program on this computer: leaving it alone\n", savedLabel().c_str());
+    otherLink_ = path;
+    if (first || !held_)
+      hold(st::R_ERROR, "Your radio " + savedLabel() +
+                            " is connected to another program on this computer. Close that program to use it here, or tap Forget radio to use a different radio.");
+    else reshow();
+    nextTry_.in(5000);
+  }
+  void closeUnusedLink(const std::string &path) {
+    otherDone();  // if another program had it, that program has gone without closing it
+    if (closeErr_.empty())  // else said already, and BlueZ refused: not every 5 s
+      Serial.printf("[ble] BlueZ has a link up to %s that no program on this computer is using: closing it so the radio can be found again\n",
+                    savedLabel().c_str());
+    // No scan until BlueZ answers (it does once the link is down; the call's own limit is 10 s): the radio
+    // only advertises again after that.
+    checkingLink_ = true;
+    uint32_t ep = epoch_;
+    bz(path, DEVICE, "Disconnect", 10000, nullptr, [this, ep, path](sd_bus_message *, const sd_bus_error *e) {
+      if (ep != epoch_) return;  // BlueZ stopped meanwhile, which ended the link (bluezGone() reset the rest)
+      checkingLink_ = false;
+      if (e) {
+        if (closeErr_ != errName(e)) Serial.printf("[ble] BlueZ didn't close that link: %s (trying again every 5 s)\n", errName(e));
+        closeErr_ = errName(e);
+        nextTry_.in(5000);
+        return;
+      }
+      closeErr_.clear();
+      auto d = devs_.find(path);
+      if (d != devs_.end()) d->second.connected = false;  // BlueZ's Connected signal can arrive just after this answer
+    });  // and the next tick looks for the radio
+  }
+  // The other program's link is over, or no longer ours to wait for: its status goes.
+  void otherDone() {
+    if (otherLink_.empty()) return;
+    otherLink_.clear();
+    held_.reset();
+  }
   void startScan() {
     saved_ = savedRadio();
+    for (auto &[path, d] : devs_)
+      if (d.connected && sameAddr(d.address, saved_)) return checkLink(path);
+    otherDone();  // its radio went from BlueZ (no Connected signal comes then)
     if (saved_.empty()) say(st::R_SCANNING, "Looking for your MeshCore radio...");
     else say(st::R_SCANNING, "Looking for your radio " + savedLabel() + ". To use a different radio, tap Forget radio on the settings page.");
     st_ = St::Scanning;
@@ -1138,6 +1245,9 @@ class Ble {
   // told us the link is gone).
   void dropLink(const std::string &why, bool disconnect) {
     bool wasLinked = st_ == St::Linked;
+    // A StartNotify session belongs to our bus connection, not to the link: end it, or it could look
+    // like another program listening to the radio (checkLink()) if BlueZ connects the radio again.
+    if (notifyByValue_ && !txPath_.empty() && !owner_.empty()) bz(txPath_, CHAR, "StopNotify", 5000, nullptr, ignore);
     closeData();
     if (disconnect && !devPath_.empty() && !owner_.empty()) {
       if (!pairingPath_.empty()) bz(devPath_, DEVICE, "CancelPairing", 5000, nullptr, ignore);
@@ -1198,6 +1308,7 @@ class Ble {
     saidUnpaired_.clear();
     repairOk_ = repairRemoved_ = false;
     held_.reset();
+    otherDone();  // nothing to wait for: the radio is no longer ours (and BlueZ is told to remove it)
     rejectBackoff_ = 5000;
     scanBackoff_ = 5000;
     nextScan_.off();
@@ -1305,8 +1416,10 @@ class Ble {
     sd_event_source_set_enabled(s, SD_EVENT_ONESHOT);
     return 0;
   }
-  // What the UI asked for: radio off, a new radio name, Forget; and whether USB should take over.
+  // What the UI asked for: MESHtop quitting, radio off, a new radio name, Forget; and whether USB should
+  // take over.
   void check() {
+    if (stopReq) return finish(BleEnd::Off, "MESHtop is stopping");
     Settings s = settings();
     if (!s.on) return finish(BleEnd::Off, "the radio was switched off");
     if (reopenReq.exchange(false)) {  // the radio name changed
@@ -1369,7 +1482,7 @@ class Ble {
         break;
       case St::Idle:
         if (!unpair_.empty()) removeUnpaired();
-        if (nextTry_.due() && nextScan_.due()) startScan();
+        if (!checkingLink_ && nextTry_.due() && nextScan_.due()) startScan();
         break;
       case St::Scanning:
         if (scanEnd_.due()) finishScan();
@@ -1520,7 +1633,7 @@ BleEnd runBle(bool (*usbWanted)(), std::vector<std::string> &unpair) {
     if (end) return *end;
     // no system bus, or it dropped: try again in 5 s, unless told to stop meanwhile
     for (uint32_t t0 = millis(); millis() - t0 < 5000; delay(250)) {
-      if (!settings().on) return BleEnd::Off;
+      if (!settings().on || stopReq) return BleEnd::Off;
       if (usbWanted()) return BleEnd::Usb;
     }
   }
@@ -1541,7 +1654,7 @@ BleEnd runBle(bool (*usbWanted)(), std::vector<std::string> &) {
   said = true;
   status(st::R_ERROR, "Bluetooth support wasn't built (install libsystemd-dev and rebuild)");
   for (;;) {
-    if (!settings().on) return BleEnd::Off;
+    if (!settings().on || stopReq) return BleEnd::Off;
     if (usbWanted()) return BleEnd::Usb;
     if (forgetReq.exchange(false)) forgetSavedRadio();
     delay(500);

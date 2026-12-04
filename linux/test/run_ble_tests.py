@@ -175,6 +175,7 @@ class Env:
     def __init__(self, harness_path, cfg, saved=None):
         self.harness_path, self.cfg, self.saved = harness_path, cfg, saved
         self.h = self.bus = self.fake = None
+        self.hs = []  # every harness started here, in order (self.h: the last)
         self.output, self.rc = "", None
         OPENED.append(self)
 
@@ -233,6 +234,7 @@ class Env:
             else:
                 e[k] = v
         self.h = Harness(self.harness_path, e)
+        self.hs.append(self.h)
         return self.h
 
     def state(self):
@@ -274,8 +276,9 @@ class Env:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def __exit__(self, *exc):
-        self.rc = self.h.close() if self.h else 0
-        self.output = (self.h.log() if self.h else "") + "\n" + "\n".join(self.fake_out)
+        rcs = [h.close() for h in self.hs]  # all of them, each checked: the first that didn't quit cleanly counts
+        self.rc = next((rc for rc in rcs if rc != 0), 0)
+        self.output = "\n".join([h.log() for h in self.hs] + self.fake_out)
         self._stop()
         return False
 
@@ -440,7 +443,8 @@ def t_bluez_restart(hp):
 
 def t_fallback_path(hp):
     """No AcquireNotify/AcquireWrite (and a write-only RX, like MeshCore's ESP32 firmware): StartNotify and
-    WriteValue("request") carry the frames instead, whole."""
+    WriteValue("request") carry the frames instead, whole. When the link is dropped (Forget, here), the
+    StartNotify session is ended too, so it can't look like another program listening to the radio."""
     with Env(hp, {"radios": [radio()], "powered": True, "acquire": False, "rx_flags": ["write"]}) as env:
         h = env.harness()
         connect_first(env, h)
@@ -448,6 +452,12 @@ def t_fallback_path(hp):
         check(all(w["type"] == "request" for w in env.state()["writes"]), "a write wasn't type request")
         check(env.calls("StartNotify", RADIO), "StartNotify wasn't used")
         check(not env.calls("AcquireWrite"), "AcquireWrite tried on a characteristic without write-without-response")
+        check(not env.calls("StopNotify"), "StopNotify while linked")
+        h.cmd("forget")
+        h.cmd("expect DISCONNECTED 5000 * forgotten")
+        s = env.wait(lambda s: any(c[0] == "Disconnect" for c in s["calls"]), "the Disconnect", 5)
+        mine = [c[0] for c in s["calls"] if c[0] in ("StopNotify", "Disconnect")]
+        check(mine == ["StopNotify", "Disconnect"], f"StopNotify should come before the link goes: {mine}")
     return env
 
 
@@ -526,6 +536,196 @@ def t_radio_off(hp):
         check(env.calls("Disconnect", RADIO), "BlueZ wasn't asked to disconnect")
         h.cmd(f"configure 1 {PIN} -")
         h.cmd("expect CONNECTED 30000 * MeshCore-Radio")
+    return env
+
+
+def stop_answer(ans):
+    """The harness's answer to stop: (True if the link code ended, how many ms stop() took)."""
+    check(ans.startswith("ok stopped in ") or ans.startswith("ok still running after "), f"stop answered {ans!r}")
+    return ans.startswith("ok stopped in "), int(ans.split()[-2])
+
+
+def first_run_done(env, h):
+    """Ends a test's first harness, before a second starts in the same Env (main() checks both again)."""
+    check(h.close() == 0, "the first harness didn't quit cleanly")
+
+
+def t_clean_stop(hp):
+    """MESHtop quitting (systemd stopping or restarting it, the window closed, Ctrl+Q) closes the radio link
+    first: BlueZ disconnects the radio and our agent is unregistered before stop() returns, so the next start
+    finds the radio as usual, with no link left from before. With BlueZ not answering, the link code gives up
+    at 3 s and stop() itself at its limit, so stopping never hangs. On USB, with the radio off, or with no
+    system bus, it returns at once."""
+    with Env(hp, {"radios": [radio()], "powered": True}) as env:
+        h = env.harness()
+        connect_first(env, h)
+        ended, ms = stop_answer(h.cmd("stop 4000"))
+        check(ended and ms < 1000, f"linked: stop() ended={ended} after {ms} ms")
+        s = env.state()  # at once: stop() returned only after BlueZ had answered
+        check(env.calls("Disconnect", RADIO), "BlueZ wasn't asked to disconnect the radio")
+        check(not s["connected"], f"the link is still up: {s['connected']}")
+        check(not s["agents"], "our pairing agent is still registered")
+        check("[ble] stopping: MESHtop is stopping" in h.log(), "no log line for the stop")
+        h.cmd("expect DISCONNECTED 1000 * MESHtop is stopping")
+        first_run_done(env, h)
+        h = env.harness()  # the next start
+        h.cmd(f"configure 1 {PIN} -")
+        h.cmd("expect CONNECTED 30000 * MeshCore-Radio")
+        check(UNUSED not in h.log(), "the next start found a link left behind")
+    with Env(hp, {"radios": [radio()], "powered": True, "disconnect_reply_ms": 10000}) as env:  # BlueZ not answering
+        h = env.harness()
+        connect_first(env, h)
+        ended, first = stop_answer(h.cmd("stop 500"))
+        check(not ended and 500 <= first < 1000, f"stop(500) ended={ended} after {first} ms")
+        ended, ms = stop_answer(h.cmd("stop 4000"))
+        check(ended and 2500 <= first + ms < 4000, f"stop() ended={ended} {first + ms} ms after it was asked")
+        check(env.calls("Disconnect", RADIO), "BlueZ wasn't asked to disconnect the radio")
+    with Env(hp, {"radios": [radio()], "powered": True}) as env:  # USB
+        p = Pty()
+        h = env.harness(MESHTOP_RADIO=p.path)
+        h.cmd(f"configure 1 {PIN} -")
+        h.cmd(f"expect CONNECTED 8000 * {p.path.rsplit('/', 1)[1]}")
+        ended, ms = stop_answer(h.cmd("stop 4000"))
+        check(ended and ms < 1000, f"on USB: stop() ended={ended} after {ms} ms")
+        os.close(p.master)
+    with Env(hp, {"radios": [radio()], "powered": True}) as env:  # the radio off (never configured)
+        h = env.harness()
+        ended, ms = stop_answer(h.cmd("stop 4000"))
+        check(ended and ms < 1000, f"radio off: stop() ended={ended} after {ms} ms")
+    with Env(hp, {"radios": [radio()], "powered": True}) as env:  # no system bus: runBle's 5 s wait between tries
+        h = env.harness(DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + os.path.join(env.tmp, "no-bus"))
+        h.cmd(f"configure 1 {PIN} -")
+        h.cmd("expect STATUS 5000 R_ERROR Can't reach Bluetooth: the system message bus (D-Bus) isn't available")
+        ended, ms = stop_answer(h.cmd("stop 4000"))
+        check(ended and ms < 1000, f"no system bus: stop() ended={ended} after {ms} ms")
+    return env
+
+
+# what the log says about a link to the saved radio that no program on the computer is using
+UNUSED = "BlueZ has a link up to MeshCore-Radio (c0:ff:ee:00:00:01) that no program on this computer is using: closing it"
+
+
+def t_stale_link_at_start(hp):
+    """BlueZ still has a link up to the saved radio when MESHtop starts, and nothing is listening to the radio:
+    an earlier MESHtop was killed or crashed, or quit without closing it. A connected radio doesn't advertise,
+    so no scan could hear it, and before this the status said "isn't in range yet" for as long as the link
+    lasted (26 minutes, on a Pi). MESHtop says so once, asks BlueZ to disconnect it, scans as soon as BlueZ
+    has answered (not before: the radio isn't advertising yet), and connects as usual, without pairing. A
+    link to a radio that isn't the saved one is left alone (its address sorts first, so it is the first link
+    found). Both ways in: the stand-in starting with the links up (and slow to disconnect), and a harness that
+    leaves without stop() followed by a new one, as in the systemctl restart where this was found. And BlueZ
+    restarting while the link is being closed: the old BlueZ's answer changes nothing, and the radio is
+    found with the new one. (A link that a program is using: t_link_in_use.)"""
+    stale = UNUSED
+    other = "A0:FF:EE:00:00:66"
+    cfg = {"radios": [radio(bonded=True, connected=True), evil(addr=other, bonded=True, connected=True)], "powered": True,
+           "disconnect_reply_ms": 1500}
+    with Env(hp, cfg, saved=RADIO) as env:
+        check(sorted(env.state()["connected"]) == [other, RADIO], "the stand-in didn't start with both links up: this proves nothing")
+        h = env.harness()
+        h.cmd(f"configure 1 {PIN} -")
+        h.cmd("expect CONNECTED 9000 * MeshCore-Radio")  # well inside the 10 s the scan waits at most for BlueZ's answer
+        log = h.log()
+        check(log.count(stale) == 1, f"the old link was logged {log.count(stale)} times, not once")
+        mine = [c[0] for c in env.state()["calls"] if c[1] == RADIO]
+        check(mine[:2] == ["Disconnect", "Connect"], f"calls for the radio: {mine}")
+        check("isn't in range yet" not in log, "a scan ran before BlueZ had closed the old link")
+        check(not env.calls("Disconnect", other) and other in env.state()["connected"], "the other radio's link was touched")
+        no_pairing_since(env, "a link from before")
+    with Env(hp, {"radios": [radio()], "powered": True}) as env:
+        h = env.harness()
+        connect_first(env, h)
+        first_run_done(env, h)  # quit: no stop(), as MESHtop before this fix, or killed
+        check(env.state()["connected"] == [RADIO], "the link didn't outlive the harness: this proves nothing")
+        h = env.harness()
+        h.cmd(f"configure 1 {PIN} -")
+        h.cmd("expect CONNECTED 30000 * MeshCore-Radio")
+        check(h.log().count(stale) == 1, "no single log line about the old link")
+        check(len(env.calls("Pair", RADIO)) == 1, f"paired again: {env.calls('Pair')}")
+    with Env(hp, {"radios": [radio(bonded=True, connected=True)], "powered": True, "disconnect_reply_ms": 3000}, saved=RADIO) as env:
+        h = env.harness()  # BlueZ restarts while closing the old link: the old BlueZ's answer is no news
+        h.cmd(f"configure 1 {PIN} -")
+        env.wait(lambda s: env.calls("Disconnect", RADIO), "the old link's Disconnect", 15)
+        env.ctl.Restart(500)  # which ends every link
+        h.cmd("expect CONNECTED 15000 * MeshCore-Radio")
+        check("didn't close that link" not in h.log(), "the old BlueZ's answer was taken for the new one's")
+    return env
+
+
+def t_link_in_use(hp):
+    """Another program on this computer has the saved radio (here a second MESHtop): BlueZ has a link up and
+    shows that program listening, by AcquireNotify (NotifyAcquired, as MESHtop does) or by StartNotify
+    (Notifying). The link is left alone, said once in the log, and the status says what to do, though it is
+    looked at again every 5 s; frames still reach that program. Then that program goes:
+      - it dies (killed, a crash): its link stays up in BlueZ with nobody listening, so it is closed, and
+        the radio is ours, however that program was listening;
+      - it closes its link (MESHtop stopping): the radio is ours, with nothing for us to close.
+    As seen on a Pi (BlueZ 5.82, T1000-E): a live MESHtop link is Connected with NotifyAcquired true and
+    Notifying false; after kill -9, still Connected, with both false."""
+    alone = "MeshCore-Radio (c0:ff:ee:00:00:01) is connected to another program on this computer: leaving it alone"
+    held = "Your radio MeshCore-Radio (c0:ff:ee:00:00:01) is connected to another program on this computer. Close that program"
+    for acquire, other in ((True, "dies"), (False, "dies"), (True, "stops")):
+        what = f"{'AcquireNotify' if acquire else 'StartNotify'}, the other program {other}"
+        with Env(hp, {"radios": [radio(bonded=True)], "powered": True, "acquire": acquire}, saved=RADIO) as env:
+            a = env.harness()
+            connect_first(env, a)
+            check(env.state()["listening"].get(RADIO) == [acquire, not acquire], f"{what}: BlueZ shows {env.state()['listening']}")
+            b = env.harness()
+            b.cmd(f"configure 1 {PIN} -")
+            b.cmd("expect STATUS 15000 R_ERROR " + held)
+            looks = env.state()["listings"]  # A, linked, lists nothing: these are B's
+            b.cmd("quiet CONNECTED 7000")  # past its next look, 5 s on
+            looks = env.state()["listings"] - looks
+            check(1 <= looks <= 2, f"{what}: B looked at the link {looks} times in 7 s, not every 5 s")
+            log = b.log()
+            check(log.count(alone) == 1, f"{what}: the link left alone was logged {log.count(alone)} times, not once")
+            check(log.count("event STATUS R_ERROR " + held) == 1, f"{what}: the status was posted again at each look")
+            check("isn't in range yet" not in log, f"{what}: B scanned for a radio it knew was connected")
+            check(not env.calls("Disconnect") and env.state()["connected"] == [RADIO], f"{what}: B touched A's link")
+            env.ctl.Notify(RADIO, "0a0b0c")
+            a.cmd("frame 0a0b0c 5000")  # A still has the radio
+            if other == "dies":
+                a.cmd("quit")
+                env.wait(lambda s: s["listening"].get(RADIO) == [False, False], f"{what}: BlueZ to see A gone", 5)
+                check(env.state()["connected"] == [RADIO], f"{what}: A's link didn't outlive A: this proves nothing")
+                b.cmd("expect CONNECTED 15000 * MeshCore-Radio")
+                check(b.log().count(UNUSED) == 1, f"{what}: no single log line closing A's link")
+                check(len(env.calls("Disconnect", RADIO)) == 1, f"{what}: Disconnect: {env.calls('Disconnect')}")
+            else:
+                n = env.state()["listings"]
+                env.wait(lambda s: s["listings"] > n, f"{what}: B's next look", 7)  # A stops just after it: B's next is 5 s away
+                ended, _ = stop_answer(a.cmd("stop 4000"))
+                check(ended, f"{what}: A didn't stop")
+                b.cmd("expect CONNECTED 3500 * MeshCore-Radio")  # at once, not at B's next look
+                check("the other program's link to MeshCore-Radio (c0:ff:ee:00:00:01) is down: looking for the radio" in b.log(),
+                      f"{what}: no log line for A letting go")
+                check(UNUSED not in b.log() and len(env.calls("Disconnect", RADIO)) == 1, f"{what}: B closed a link (only A's own Disconnect expected)")
+            no_pairing_since(env, what)
+            env.ctl.Notify(RADIO, "0d0e0f")
+            b.cmd("frame 0d0e0f 5000")  # and now B has it
+    return env
+
+
+def t_link_check_overtaken(hp):
+    """BlueZ is slow to answer the look at another program's link, and meanwhile the adapter goes away, or
+    the user taps Forget radio: the late answer describes a link that is gone or no longer ours to wait
+    for, and changes nothing (no "connected to another program" status or log line)."""
+    for what in ("the adapter went away", "Forget radio"):
+        with Env(hp, {"radios": [radio(bonded=True)], "powered": True, "objects_delay_ms": 1500}, saved=RADIO) as env:
+            a = env.harness()
+            connect_first(env, a)
+            n = env.state()["listings"]
+            b = env.harness()
+            b.cmd(f"configure 1 {PIN} -")
+            env.wait(lambda s: s["listings"] >= n + 2, f"{what}: B's look at the link", 20)  # its adapter listing, then the look
+            if what == "Forget radio":
+                b.cmd("forget")
+                b.cmd("expect STATUS 10000 R_SCANNING Looking for your MeshCore radio...")
+            else:
+                env.ctl.RemoveAdapter()
+                b.cmd("expect STATUS 5000 R_ERROR No Bluetooth adapter")
+                b.cmd("quiet STATUS 3000")  # the late answer came meanwhile
+            check("connected to another program" not in b.log(), f"{what}: the late answer was acted on")
     return env
 
 
@@ -946,7 +1146,8 @@ def t_transport_choice(hp):
 
 
 TESTS = [t_first_pairing, t_default_pin, t_wrong_pin, t_locked_to_saved, t_locked_never_falls_back, t_agent_scope, t_remote_disconnect,
-         t_bluez_restart, t_fallback_path, t_small_mtu, t_oversize, t_forget, t_radio_off, t_adapter_comes_and_goes, t_long_uptime,
+         t_bluez_restart, t_fallback_path, t_small_mtu, t_oversize, t_forget, t_radio_off, t_clean_stop, t_stale_link_at_start,
+         t_link_in_use, t_link_check_overtaken, t_adapter_comes_and_goes, t_long_uptime,
          t_transport_choice, t_impostor_on_saved_address, t_saved_radio_unpaired, t_lost_bond_new_pin, t_lost_bond_forget,
          t_new_pin_runs_out, t_new_pin_on_usb, t_held_status_returns, t_adapter_switched_off, t_bluez_faults, t_usb_auto, t_usb_just_plugged_in, t_rfkill]
 

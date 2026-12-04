@@ -133,6 +133,14 @@ On a Raspberry Pi:
   frames over it. An earlier version of this port took that port after a Bluetooth drop and stayed on
   "Connected, syncing"; now a found port must answer within 10 s, and a paired Bluetooth radio comes first.
 
+MESHtop closes the Bluetooth link when it stops (`systemctl stop` or `restart`, closing the window, Ctrl+Q,
+Reset Wi-Fi), within 4 s: BlueZ would keep it up otherwise, and a radio still connected can't be found by the
+next start. A link left behind anyway (MESHtop killed, a crash) is closed when MESHtop next looks for the
+radio. A link that another program on the computer is using (a second MESHtop, say) is left alone: the status
+says *"Your radio ... is connected to another program on this computer. Close that program to use it here, or
+tap Forget radio to use a different radio."*, and MESHtop takes the radio once that program lets go of it.
+Forget radio removes the radio from the computer's Bluetooth, which ends that program's link too.
+
 Its log lines start with `[ble]`. The PIN and the contents of your messages are never logged.
 
 ## Options
@@ -161,7 +169,9 @@ no Bluetooth adapter and don't touch the computer's own Bluetooth:
 
 They cover pairing (right and wrong PIN), staying with the paired radio, refusing pairing requests for anything
 else, the PIN never appearing in the output, the radio or BlueZ going away and coming back, both ways BlueZ
-can carry frames, oversized and empty frames, Forget radio, switching the radio off, the adapter coming and
+can carry frames, oversized and empty frames, Forget radio, switching the radio off, closing the link when
+MESHtop stops (and BlueZ slow to answer), a link BlueZ kept from before MESHtop started, a link another
+program is using (left alone until it lets go, closed if it dies), the adapter coming and
 going, weeks of uptime (the millisecond clock wrapping), choosing USB or Bluetooth (with pretend USB radios
 that answer, stay silent or can't be opened), a radio that refuses our pairing (never paired again without
 Forget radio or a new PIN; a new PIN's go-ahead running out, or given while on USB), what to do staying on
