@@ -9,6 +9,7 @@
 // network. This file never includes the radio, only GETs, and never sends on the live feed (it answers
 // the server's pings, which the WebSocket protocol requires). Every CoreScope request goes through
 // getJson() or startWs(), and both stop first when CoreScope is off (radio only).
+#include "core/server.h"
 #include "device/net.h"
 
 #include <ArduinoJson.h>
@@ -322,8 +323,7 @@ static std::string urlEnc(const std::string &s) {
 static bool coreScopeOff() { return cfgCopy().s.radioOnly(); }
 
 static std::string base() {
-  std::string s = cfgCopy().s.server;
-  while (!s.empty() && s.back() == '/') s.pop_back();
+  std::string s = st::cleanServer(cfgCopy().s.server);  // settings saved before 3.1.41 may hold a pasted page address
   if (s.rfind("http", 0) != 0) s = "https://" + s;
   return s;
 }
@@ -613,7 +613,7 @@ static bool frames() {
 }  // namespace wsc
 
 static std::string serverShort() {
-  std::string s = cfgCopy().s.server;
+  std::string s = st::cleanServer(cfgCopy().s.server);
   size_t at = s.find("//");
   return at == std::string::npos ? s : s.substr(at + 2);
 }
@@ -675,6 +675,8 @@ static void dirStatus(st::ConnState s, const std::string &m) {
   if (dirQuiet) Serial.printf("[corescope] node list refresh: %s\n", m.c_str());
   else setStatus(s, m);
 }
+// Nodes asked for per page. The panel asks for 100 (its memory); here 500 makes fewer, larger requests.
+static constexpr int NODE_PAGE_LINUX = 500;
 static bool loadDirectory() {
   dirStatus(st::CONN_WAIT, "Loading observers...");
   {
@@ -716,7 +718,7 @@ static bool loadDirectory() {
   for (int offset = 0, page = 0; page < 40; page++) {
     if (!dirQuiet) setStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
     JsonDocument doc;
-    int code = getJsonRetry(base() + "/api/nodes?limit=500&offset=" + std::to_string(offset), doc, &f, 25000);
+    int code = getJsonRetry(base() + "/api/nodes?limit=" + std::to_string(NODE_PAGE_LINUX) + "&offset=" + std::to_string(offset), doc, &f, 25000);
     if (code != 200) {
       if (total == 0) {
         dirStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
@@ -734,10 +736,34 @@ static bool loadDirectory() {
     total += got;
     post(e);
     offset += got;
-    bool more = (doc["has_more"] | false) || (doc["hasMore"] | false);
-    Serial.printf("[nodes] page %d: %d nodes (total %d, more=%d)\n", page, got, total, more);
+    // A server without "has_more" (NashMesh gives the size of the whole list as "total") was read only as far
+    // as its first page until 3.1.40. st::morePages is the panel's rule.
+    st::PageSeen seen;
+    seen.hasMoreKnown = doc["has_more"].is<bool>() || doc["hasMore"].is<bool>();
+    seen.hasMore = (doc["has_more"] | false) || (doc["hasMore"] | false);
+    seen.serverTotal = doc["total"].is<int>() ? (doc["total"] | -1) : -1;
+    seen.got = got;
+    seen.loaded = total;
+    seen.pageSize = NODE_PAGE_LINUX;
+    bool more = st::morePages(seen);
+    // We ask for 500 where the panel asks for 100. A server that says neither "has_more" nor "total" and gives
+    // fewer than that per page can't be told from one at its last page, so then read on until a page is empty.
+    if (!seen.hasMoreKnown && seen.serverTotal < 0) more = got > 0;
+    char ofN[24] = "";
+    if (seen.serverTotal > total || (!more && seen.serverTotal == total)) snprintf(ofN, sizeof ofN, " of %d", seen.serverTotal);
+    Serial.printf("[nodes] page %d: %d nodes (so far %d%s, more=%d%s)\n", page, got, total, ofN, more,
+                  seen.hasMoreKnown ? "" : ", worked out: the server doesn't say");
     if (!more || got == 0) break;
-    wsPump();
+    // A long list on a slow server takes minutes: start the live feed after the first page, as the panel does
+    // since 3.1.41. Once it is connected the status says LIVE and the rest of the list loads quietly.
+    // One try at connecting during the load (it can take seconds); after that the feed is only read here.
+    if (page == 0 && !wsc::started) {
+      startWs();
+      wsPump();
+    } else if (wsc::open) {
+      wsPump();
+    }
+    if (wsc::open) dirQuiet = true;
   }
   Event *e = new Event();
   e->type = EV_DIR_DONE;
@@ -853,6 +879,9 @@ static void doHistory(const std::string &name, const std::string &hash) {
 }
 
 static std::map<std::string, std::pair<Health, uint32_t>> healthCache;
+// Nodes this server said it doesn't know (404): not asked for again until the server changes or an hour has
+// passed (the panel's rule since 3.1.41; My Nodes asks for all of them each time the list changes).
+static std::map<std::string, uint32_t> healthUnknown;
 static void doHealth(const std::vector<std::string> &keys) {
   Event *e = new Event();
   e->type = EV_HEALTH;
@@ -870,7 +899,21 @@ static void doHealth(const std::vector<std::string> &keys) {
     JsonDocument doc;
     Health h;
     h.key = k;
-    if (getJson(base() + "/api/nodes/" + urlEnc(k) + "/health", doc, &f, 10000) == 200) {
+    auto unknown = healthUnknown.find(k);
+    if (unknown != healthUnknown.end()) {
+      if (millis() - unknown->second < 3600000) {
+        e->health.push_back(h);
+        continue;
+      }
+      healthUnknown.erase(unknown);
+    }
+    int code = getJson(base() + "/api/nodes/" + urlEnc(k) + "/health", doc, &f, 10000);
+    if (code == 404) {
+      if (healthUnknown.size() > 60) healthUnknown.clear();
+      healthUnknown[k] = millis();
+      Serial.printf("[health] this server doesn't know node %.8s...: not asking again for an hour\n", k.c_str());
+    }
+    if (code == 200) {
       h.name = str(doc["node"]["name"]);
       h.role = str(doc["node"]["role"]);
       h.last = std::max(parseTime(doc["stats"]["lastHeard"]), parseTime(doc["node"]["last_seen"]));
@@ -1280,6 +1323,8 @@ static void netThread() {
           dirFails = 0;
           dirRetryAt = 0;
           wsDisconnect();
+          healthCache.clear();  // answers and "don't know" belong to the old server
+          healthUnknown.clear();
         }
         delete r;
         continue;
@@ -1333,6 +1378,7 @@ static void netThread() {
           dirFails = 0;
           lastDir = millis();
           if (!wsc::started) startWs();
+          else if (!wsc::open) setStatus(st::CONN_WAIT, "Connecting to live feed...");  // not "Loading nodes..."
         } else {
           int n = std::min(dirFails++, 4);
           uint32_t wait = needDir ? std::min<uint32_t>(30000u << n, 300000u) : std::min<uint32_t>(300000u << n, 1800000u);
