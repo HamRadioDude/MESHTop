@@ -37,6 +37,7 @@
 
 #include <Arduino.h>
 
+#include "core/chatlog.h"
 #include "core/tiles.h"
 #include "device/web.h"
 #include "paths.h"
@@ -73,6 +74,9 @@ std::string connMsg() {
   return msg;
 }
 bool timeValid() { return clockOk; }
+// The panel sets its clock from the radio when it has no internet time. Here the OS owns the clock (NTP, or
+// fake-hwclock on a Pi) and the service may not change it, so the radio's time is not used.
+bool setTimeFromRadio(uint32_t) { return false; }
 bool wifiBusy() { return false; }  // the OS joins networks; Bluetooth never needs to wait for us
 
 // ---- the machine's address (first non-loopback IPv4), for STATUS and the settings link
@@ -200,11 +204,17 @@ void post(Event *e) {
 bool poll(Event *&e) { return evQ.pop(e); }
 void request(Req *r) {
   // map tiles go to the card worker first: reading the disk never waits behind a download
-  bool card = (r->type == RQ_TILE && !r->sdTried) || r->type == RQ_APPEND || r->type == RQ_READ;
+  bool card = (r->type == RQ_TILE && !r->sdTried) || r->type == RQ_APPEND || r->type == RQ_READ || r->type == RQ_CHAT_CLEAR;
   Queue<Req *> &q = card ? sdQ : r->type == RQ_TILE ? dlQ : rqQ;
   if (!q.push(r)) delete r;
 }
 void dropTiles() { tileGen++; }
+// The panel keeps these two flags for its card worker (3.1.38). Here the network thread reads the CARTO key
+// from its own copy of the settings, which RQ_CONFIG brings. CARTO for the day map (3.1.40) isn't done on
+// Linux yet: the day map stays OpenStreetMap.
+void cartoKeySet(bool, bool) {}
+// The ESP32-P4 panels' separate Wi-Fi/Bluetooth chip: there's none here, so never a note.
+std::string chipNote() { return ""; }
 uint32_t currentTileGen() { return tileGen; }
 
 // ================================================================ HTTP (libcurl)
@@ -1019,13 +1029,55 @@ static void cardAppend(const std::string &path, const std::string &line) {
     fclose(f);
   }
 }
+// Delete saved chats (as device/net_card.cpp does, 3.1.30). key "": every file in the folder goes. Otherwise
+// each file is rewritten without that chat's lines, through a temporary file, so a crash can't leave half a file.
+static void cardClearChats(const std::string &dir, const std::string &key) {
+  std::string full = lx::cardPath(dir);
+  int files = 0, lines = 0;
+  for (auto &name : listDir(full, false)) {
+    std::string path = full + "/" + name;
+    if (path.size() > 5 && path.compare(path.size() - 5, 5, ".part") == 0) continue;
+    if (key.empty()) {
+      files += unlink(path.c_str()) == 0 ? 1 : 0;
+      continue;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) continue;
+    std::string tmp = path + ".part";
+    FILE *out = fopen(tmp.c_str(), "wb");
+    if (!out) continue;
+    int dropped = 0;
+    bool ok = true;
+    for (std::string line; std::getline(in, line);) {
+      if (line.empty()) continue;
+      st::ChatLine l;
+      if (st::chatLineDecode(line, l) && st::chatLineIsOf(l, key)) dropped++;
+      else ok = fwrite(line.data(), 1, line.size(), out) == line.size() && fputc('\n', out) != EOF && ok;
+    }
+    ok = fclose(out) == 0 && ok;
+    if (dropped && ok && rename(tmp.c_str(), path.c_str()) == 0) {
+      files++;
+      lines += dropped;
+    } else {
+      unlink(tmp.c_str());
+    }
+  }
+  if (key.empty()) Serial.printf("[chats] all saved chats deleted (%d files)\n", files);
+  else Serial.printf("[chats] one chat's history deleted (%d messages)\n", lines);
+}
 
 // ================================================================ tiles (from device/net.cpp)
+// Tile picture buffers. The panel keeps up to 2 spares so a day of map use doesn't break PSRAM into small
+// pieces; a Linux heap doesn't have that problem, so a buffer handed back is simply freed.
+uint16_t *tilePixTake() { return (uint16_t *)malloc(256 * 256 * 2); }
+void tilePixGive(uint16_t *pix, bool) { free(pix); }
+void tilePixDropSpares() {}
+
 static uint16_t *decodeTile(const std::vector<uint8_t> &data, bool invert) {
-  std::vector<uint8_t> rgb(256 * 256 * 3);
+  std::vector<uint8_t> rgb(st::TILE_WORK_BYTES);  // the decoder inflates the PNG rows into it first: more than the picture
   if (data.empty() || !st::decodeTileRGB(data.data(), data.size(), rgb.data())) return nullptr;
   if (invert && st::tileBrightness(rgb.data()) < 100) invert = false;  // drawn dark already (a CARTO-dark pack, say)
-  uint16_t *pix = (uint16_t *)malloc(256 * 256 * 2);  // main.cpp frees it with heap_caps_free (free)
+  uint16_t *pix = tilePixTake();  // main.cpp hands it back with tilePixGive
   if (!pix) return nullptr;
   for (int i = 0; i < 256 * 256; i++) {
     int R = rgb[i * 3], G = rgb[i * 3 + 1], B = rgb[i * 3 + 2];
@@ -1133,6 +1185,11 @@ static void cardThread() {
     if (!sdQ.waitPop(r, 1000)) continue;
     if (r->type == RQ_APPEND) {
       cardAppend(r->a, r->b);
+      delete r;
+      continue;
+    }
+    if (r->type == RQ_CHAT_CLEAR) {
+      cardClearChats(r->a, r->b);
       delete r;
       continue;
     }

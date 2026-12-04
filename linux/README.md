@@ -89,7 +89,8 @@ taps a screen pixel (checks the touch mapping on a rotated screen).
 ## Not done yet
 - Bluetooth link to the radio (BlueZ). The USB link is written so Bluetooth can feed the same events.
 - A ready-made Raspberry Pi SD card image.
-- Names with emoji show boxes, as on the panel (the fonts are ASCII only).
+- CARTO's map tiles the 3.1.38 to 3.1.40 way: on Linux a CARTO tile saved earlier still comes first and
+  other saved tiles fill in as before (no stand-ins swapped later), and the day map is always OpenStreetMap.
 
 ## Files
 - `main_linux.cpp`: runs `src/main.cpp` and provides what the Arduino core did (time, log, data folder)
