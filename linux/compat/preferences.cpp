@@ -107,6 +107,11 @@ bool Preferences::clear() {
   return true;
 }
 bool Preferences::isKey(const char *k) { return open_ && kv_.count(k); }
+bool Preferences::remove(const char *k) {
+  if (!open_ || readOnly_ || !kv_.erase(k)) return false;
+  dirty_ = true;
+  return true;
+}
 String Preferences::getString(const char *k, const char *def) {
   auto it = kv_.find(k);
   return it == kv_.end() ? String(def) : String(it->second);

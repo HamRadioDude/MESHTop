@@ -18,6 +18,17 @@ CXXFLAGS := $(CFLAGS) -std=c++20 -D_FILE_OFFSET_BITS=64 -DMESHTOP_LINUX -DSCOPET
             $(shell pkg-config --cflags sdl2 libcurl)
 LDLIBS := $(shell pkg-config --libs sdl2 libcurl) -lpthread -lm
 
+# Bluetooth to the radio goes through BlueZ with sd-bus, which is part of libsystemd (libsystemd-dev).
+# Without it MESHtop still builds, for USB radios only. SDBUS=0 builds without it even when it's there.
+SDBUS ?= $(shell pkg-config --exists libsystemd && echo 1)
+ifeq ($(SDBUS),1)
+CXXFLAGS += -DMESHTOP_HAVE_SDBUS=1 $(shell pkg-config --cflags libsystemd)
+SDBUS_LIBS := $(shell pkg-config --libs libsystemd)
+LDLIBS += $(SDBUS_LIBS)
+else
+$(info building without Bluetooth (no libsystemd-dev, or SDBUS=0): USB radios only)
+endif
+
 # LVGL is built once into a library (it only rebuilds when lv_conf.h changes); the app objects rebuild
 # when any header changes, which is crude but keeps this Makefile short.
 LV_SRC := $(shell find $(LVGL)/src -name '*.c')
@@ -29,7 +40,7 @@ SHARED := $(ROOT)/src/main.cpp $(ROOT)/src/device/store.cpp $(ROOT)/src/device/w
           $(ROOT)/src/app/demo.cpp $(ROOT)/src/app/radio_bridge.cpp $(ROOT)/sim/extmem_host.cpp
 # C files from src/ (the colour emoji pictures, 3.1.32)
 SHARED_C := $(ROOT)/src/ui/emoji_data.c
-OWN := main_linux.cpp board_linux.cpp net_linux.cpp ble_linux.cpp compat/preferences.cpp compat/webserver.cpp
+OWN := main_linux.cpp board_linux.cpp net_linux.cpp ble_linux.cpp radio_serial.cpp radio_ble.cpp compat/preferences.cpp compat/webserver.cpp
 APP_OBJ := $(patsubst %.cpp,$(BUILD)/shared/%.o,$(notdir $(SHARED))) $(patsubst %.c,$(BUILD)/shared/%.o,$(notdir $(SHARED_C))) $(patsubst %.cpp,$(BUILD)/own/%.o,$(OWN))
 HDRS := $(wildcard $(ROOT)/src/*/*.h) $(wildcard *.h) $(wildcard compat/*.h)
 
@@ -64,10 +75,29 @@ $(BUILD)/own/%.o: %.cpp $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -Wall -Wextra -c $< -o $@
 
+# radio_ble.o is a different file with and without sd-bus: rebuild it when SDBUS changes
+$(BUILD)/own/radio_ble.o: $(BUILD)/sdbus-$(if $(filter 1,$(SDBUS)),on,off)
+$(BUILD)/sdbus-%:
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/sdbus-*
+	@touch $@
+
 $(BUILD)/meshtop: $(APP_OBJ) $(BUILD)/liblvgl.a
 	$(CXX) -o $@ $(APP_OBJ) $(BUILD)/liblvgl.a $(LDLIBS)
+
+# The Bluetooth link's tests: the real link code (not the UI) against a stand-in BlueZ on a private
+# D-Bus, so no Bluetooth adapter is needed. See test/run_ble_tests.py.
+HARNESS_OBJ := $(BUILD)/test/ble_harness.o $(patsubst %.cpp,$(BUILD)/own/%.o,ble_linux.cpp radio_serial.cpp radio_ble.cpp compat/preferences.cpp)
+$(BUILD)/test/%.o: test/%.cpp $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -Wall -Wextra -c $< -o $@
+$(BUILD)/ble_harness: $(HARNESS_OBJ)
+	$(CXX) -o $@ $(HARNESS_OBJ) $(SDBUS_LIBS) -lpthread
+ble-test: $(BUILD)/ble_harness
+	@[ "$(SDBUS)" = 1 ] || { echo "ble-test needs libsystemd-dev (sd-bus)"; exit 1; }
+	python3 test/run_ble_tests.py $(BUILD)/ble_harness
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean
+.PHONY: all clean ble-test

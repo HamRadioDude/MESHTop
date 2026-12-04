@@ -64,7 +64,8 @@ static store::DeviceCfg cfgCopy() {
 }
 
 static void setStatus(st::ConnState s, const std::string &m) {
-  connState = s;
+  static const char *names[] = {"CONNECTING", "LIVE", "OFFLINE", "DEMO"};
+  if (connState.exchange(s) != s) Serial.printf("[net] status %s: %s\n", names[s], m.c_str());
   std::lock_guard<std::mutex> g(msgMtx);
   msg = m;
 }
@@ -663,8 +664,19 @@ static void wsPump() {
 }
 
 // ================================================================ CoreScope REST (from device/net.cpp)
+// While the live feed is up, the hourly refresh of the node list must not touch the status: the feed is
+// what the status reports, and the old list stays in use until the new one arrives. Only the first
+// load (and a reload after a new server) shows its progress and its errors.
+#ifndef MESHTOP_DIR_REFRESH_MS
+#define MESHTOP_DIR_REFRESH_MS (60 * 60000u)  // the node list refresh (a test build may shorten it)
+#endif
+static bool dirQuiet = false;
+static void dirStatus(st::ConnState s, const std::string &m) {
+  if (dirQuiet) Serial.printf("[corescope] node list refresh: %s\n", m.c_str());
+  else setStatus(s, m);
+}
 static bool loadDirectory() {
-  setStatus(st::CONN_WAIT, "Loading observers...");
+  dirStatus(st::CONN_WAIT, "Loading observers...");
   {
     JsonDocument f, doc;
     JsonObject o = f["observers"][0].to<JsonObject>();
@@ -673,7 +685,7 @@ static bool loadDirectory() {
     if (code != 200) {
       std::string why = code == 404 ? "server says not found - check the address" : code > 0 ? "server error " + std::to_string(code)
                         : code == -2 ? "reply couldn't be read" : std::string("no connection (") + curl_easy_strerror((CURLcode)-code) + ")";
-      setStatus(st::CONN_ERR, "Server: " + why);
+      dirStatus(st::CONN_ERR, "Server: " + why);
       return false;
     }
     Event *e = new Event();
@@ -702,12 +714,12 @@ static bool loadDirectory() {
   f["total"] = true;
   int total = 0;
   for (int offset = 0, page = 0; page < 40; page++) {
-    setStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
+    if (!dirQuiet) setStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
     JsonDocument doc;
     int code = getJsonRetry(base() + "/api/nodes?limit=500&offset=" + std::to_string(offset), doc, &f, 25000);
     if (code != 200) {
       if (total == 0) {
-        setStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
+        dirStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
         return false;
       }
       break;
@@ -1229,6 +1241,7 @@ static void cardThread() {
 static void netThread() {
   bool needCenter = true, needDir = true;
   uint32_t lastDir = 0, dirRetryAt = 0, lastAddr = 0;
+  int dirFails = 0;
   for (;;) {
     if (millis() - lastAddr > 5000 || !lastAddr) {
       lastAddr = millis();
@@ -1264,6 +1277,8 @@ static void netThread() {
         if (areaChanged) needCenter = true;
         if (serverChanged) {
           needDir = true;
+          dirFails = 0;
+          dirRetryAt = 0;
           wsDisconnect();
         }
         delete r;
@@ -1303,18 +1318,28 @@ static void netThread() {
       if (wsc::started) wsDisconnect();
       setStatus(st::CONN_LIVE, "Radio only: CoreScope is off");
     } else if (clockOk) {
-      // The node directory: loaded at start, then refreshed hourly. A failed load or refresh waits
-      // 30 s before the next try (each try is several requests, and the live feed waits meanwhile).
+      // The node directory: loaded at start, then refreshed hourly. Failures back off rather than ask a
+      // struggling server again at once (each try is several requests, and the live feed waits
+      // meanwhile): 30 s, 1, 2, 4, then every 5 min for the first load; 5, 10, 20, then every 30 min
+      // for a refresh, which keeps the old list. With the feed up a refresh leaves the status alone.
       uint32_t now = millis();
-      bool due = needDir || (lastDir && now - lastDir > 60 * 60000);
+      bool due = needDir || (lastDir && now - lastDir > MESHTOP_DIR_REFRESH_MS);
       if (due && (int32_t)(now - dirRetryAt) >= 0) {
-        if (loadDirectory()) {
+        dirQuiet = !needDir && wsc::open;
+        bool ok = loadDirectory();
+        dirQuiet = false;
+        if (ok) {
           needDir = false;
+          dirFails = 0;
           lastDir = millis();
           if (!wsc::started) startWs();
         } else {
-          dirRetryAt = millis() + 30000;
+          int n = std::min(dirFails++, 4);
+          uint32_t wait = needDir ? std::min<uint32_t>(30000u << n, 300000u) : std::min<uint32_t>(300000u << n, 1800000u);
+          dirRetryAt = millis() + wait;
+          Serial.printf("[corescope] node list: try again in %u s\n", (unsigned)(wait / 1000));
         }
+        if (wsc::open) setStatus(st::CONN_LIVE, "Live from " + serverShort());  // the feed is what the status reports
       }
       wsPump();
     }

@@ -14,6 +14,7 @@ class Preferences {
   void end();
   bool clear();
   bool isKey(const char *k);
+  bool remove(const char *k);
   String getString(const char *k, const char *def = "");
   int32_t getInt(const char *k, int32_t def = 0);
   bool getBool(const char *k, bool def = false);
