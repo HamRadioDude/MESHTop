@@ -396,6 +396,7 @@ included, and until now anyone on the same Wi-Fi could read them on the settings
   touch screen. Your companion radio connects by USB (companion USB firmware). Nothing changes for the panel.
   Updated to build with 3.1.40: colour emoji, the Messages page PIN and deleting saved chats work on Linux too.
 - Linux: the radio can also connect by Bluetooth (BlueZ, companion BLE firmware); see `linux/README.md`.
+- Linux: up to date with 3.1.48: CARTO for the day map and stand-in tiles, long node lists, pasted page addresses.
 
 ## 3.1.27 (test build)
 - **Fixed map tiles going black one at a time and coming back** (new in 3.1.26). When PSRAM was under 800 KB

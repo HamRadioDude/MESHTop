@@ -171,8 +171,6 @@ screen through a BlueZ restart, the adapter being switched off, BlueZ refusing c
 ## Not done yet
 - Change PIN (pairing again with a new PIN) and USB detection with real hardware.
 - A ready-made Raspberry Pi SD card image.
-- CARTO's map tiles the 3.1.38 to 3.1.40 way: on Linux a CARTO tile saved earlier still comes first and
-  other saved tiles fill in as before (no stand-ins swapped later), and the day map is always OpenStreetMap.
 
 ## Files
 - `main_linux.cpp`: runs `src/main.cpp` and provides what the Arduino core did (time, log, data folder)

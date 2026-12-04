@@ -9,6 +9,7 @@
 // network. This file never includes the radio, only GETs, and never sends on the live feed (it answers
 // the server's pings, which the WebSocket protocol requires). Every CoreScope request goes through
 // getJson() or startWs(), and both stop first when CoreScope is off (radio only).
+#include "core/tilemem.h"
 #include "core/server.h"
 #include "device/net.h"
 
@@ -211,10 +212,13 @@ void request(Req *r) {
   if (!q.push(r)) delete r;
 }
 void dropTiles() { tileGen++; }
-// The panel keeps these two flags for its card worker (3.1.38). Here the network thread reads the CARTO key
-// from its own copy of the settings, which RQ_CONFIG brings. CARTO for the day map (3.1.40) isn't done on
-// Linux yet: the day map stays OpenStreetMap.
-void cartoKeySet(bool, bool) {}
+// A CARTO key is set, and CARTO's light map is wanted by day too. main.cpp says so here when the settings
+// change, before the map asks for tiles again; start() and RQ_CONFIG set them from the settings as well.
+static std::atomic<bool> hasCarto{false}, cartoDay{false};
+void cartoKeySet(bool has, bool day) {
+  hasCarto = has;
+  cartoDay = day;
+}
 // The ESP32-P4 panels' separate Wi-Fi/Bluetooth chip: there's none here, so never a note.
 std::string chipNote() { return ""; }
 uint32_t currentTileGen() { return tileGen; }
@@ -249,7 +253,7 @@ static int httpGet(CURL *c, const std::string &url, std::string &body, int timeo
   curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
   if (hdr) curl_slist_free_all(hdr);
   if (rc != CURLE_OK) {
-    // log the address but never a CARTO API key (dark tiles carry it as ...?key=)
+    // log the address but never a CARTO API key (CARTO tiles carry it as ...?key=)
     std::string shown = url.substr(0, url.find("key="));
     Serial.printf("[http] %s%s: %s\n", shown.c_str(), shown.size() < url.size() ? "key=..." : "", curl_easy_strerror(rc));
     return -(int)rc;
@@ -1169,19 +1173,32 @@ static bool sdTile(int z, int x, int y, std::vector<uint8_t> &out, const char *&
   if (hasOldCache && cardRead(tilePath("osm", z, x, y), out)) return (from = "old cache", true);
   return false;
 }
-static bool cardTile(const Req &r, std::vector<uint8_t> &png, const char *&from, bool &invert, bool carto) {
-  bool dark = r.style == "dark";
-  if (dark && carto && cardRead(tilePath("carto", r.z, r.x, r.y), png)) {
-    from = "disk (CARTO)";
+// Does this map style come from CARTO when a key is set? The night map always, the day map if asked for.
+static bool cartoStyle(const std::string &style) { return style == "dark" || (style == "light" && cartoDay); }
+static const char *cartoDir(const std::string &style) { return style == "dark" ? "carto" : "cartolight"; }
+static const char *const FROM_CARTO = "disk (CARTO)";
+// A tile from the data folder for this request (the panel's rules, core/tilemem.h): with a CARTO key, CARTO's
+// own tile if it was saved earlier; otherwise the folder's other maps, which the map then shows as a stand-in
+// and asks CARTO's tile for later ("upgrade"). An upgrade takes CARTO's own tile only. invert: a normal light
+// map that must be darkened for night.
+static bool cardTile(const Req &r, std::vector<uint8_t> &png, const char *&from, bool &invert) {
+  st::TileAsk ask = {cartoStyle(r.style), hasCarto.load(), r.upgrade};
+  if (st::tileWantsCarto(ask) && cardRead(tilePath(cartoDir(r.style), r.z, r.x, r.y), png)) {
+    from = FROM_CARTO;
     invert = false;
     return true;
   }
-  invert = dark;
+  png.clear();
+  if (!st::tileCardOthers(ask)) return false;
+  invert = r.style == "dark";
   return sdTile(r.z, r.x, r.y, png, from);
 }
-static void finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, const char *from, bool invert, bool carto) {
+static void finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, const char *from, bool invert, bool carto,
+                       bool standIn = false) {
   Event *e = new Event();
   e->type = EV_TILE;
+  e->standIn = standIn;
+  e->upgrade = r.upgrade;
   e->z = r.z;
   e->x = r.x;
   e->y = r.y;
@@ -1194,7 +1211,7 @@ static void finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, con
   bool keep = e->ok && !fromSd;
   post(e);  // on screen first; saving can wait a moment
   if (keep) {
-    if (carto) cardWrite(tilePath("carto", r.z, r.x, r.y), png);
+    if (carto) cardWrite(tilePath(cartoDir(r.style), r.z, r.x, r.y), png);
     else {
       char p[64];
       snprintf(p, sizeof p, "/maps/osm/%d/%d/%d.png", r.z, r.x, r.y);
@@ -1216,17 +1233,36 @@ static void tileThread() {
       delete r;
       continue;
     }
+    // CARTO or not is decided from the same flags as the card worker and the map (main.cpp sets them at once);
+    // only the key's text comes from the settings, which the network thread takes in a moment later. Until it
+    // has, the tile isn't downloaded from the wrong map: it is missed for now and asked for again.
     store::DeviceCfg cf = cfgCopy();
-    bool carto = r->style == "dark" && !cf.cartoKey.empty();
+    bool wantCarto = cartoStyle(r->style) && hasCarto;
+    bool carto = wantCarto && !cf.cartoKey.empty();
     std::vector<uint8_t> png;
-    const char *from = online ? "net" : "nowhere (offline)";
-    if (online) {
+    const char *from = wantCarto && !carto ? "nowhere (CARTO key not read yet)" : online ? "net" : "nowhere (offline)";
+    if (online && wantCarto == carto) {
       char b[220];
-      if (carto) snprintf(b, sizeof b, "https://basemaps.cartocdn.com/rastertiles/dark_all/%d/%d/%d.png?key=%s", r->z, r->x, r->y, cf.cartoKey.c_str());
+      if (carto)
+        snprintf(b, sizeof b, "https://basemaps.cartocdn.com/rastertiles/%s/%d/%d/%d.png?key=%s", r->style == "dark" ? "dark_all" : "light_all",
+                 r->z, r->x, r->y, cf.cartoKey.c_str());
       else snprintf(b, sizeof b, "https://tile.openstreetmap.org/%d/%d/%d.png", r->z, r->x, r->y);
       std::string body;
       if (httpGet(c, b, body, 10000) == 200)  // the same handle every time, so the connection is reused
         png.assign(body.begin(), body.end());
+    }
+    // CARTO's tile for a square that shows a stand-in couldn't be had: say nothing. The map keeps the stand-in
+    // and asks again later.
+    if (r->gen != tileGen) {  // the view or the map changed while this downloaded
+      delete r;
+      continue;
+    }
+    st::TileAsk ask = {cartoStyle(r->style), wantCarto, r->upgrade};
+    if (png.empty() && !st::tileReportMiss(ask)) {
+      Serial.printf("[tile] %s %d/%d/%d: CARTO's tile not fetched this time (%s); the map keeps its stand-in\n", r->style.c_str(), r->z,
+                    r->x, r->y, from);
+      delete r;
+      continue;
     }
     finishTile(*r, png, false, from, r->style == "dark" && !carto, carto);
     delete r;
@@ -1264,8 +1300,9 @@ static void cardThread() {
     std::vector<uint8_t> png;
     const char *from = "disk";
     bool invert = false;
-    if (cardTile(*r, png, from, invert, !cfgCopy().cartoKey.empty())) {
-      finishTile(*r, png, true, from, invert, false);
+    if (cardTile(*r, png, from, invert)) {
+      st::TileAsk ask = {cartoStyle(r->style), hasCarto.load(), r->upgrade};
+      finishTile(*r, png, true, from, invert, false, st::tileStandIn(ask, from == FROM_CARTO));
       delete r;
     } else {
       r->sdTried = true;
@@ -1317,6 +1354,7 @@ static void netThread() {
           std::lock_guard<std::mutex> g(cfgMtx);
           cfg = r->cfg;
         }
+        cartoKeySet(!r->cfg.cartoKey.empty(), r->cfg.cartoDay);
         if (areaChanged) needCenter = true;
         if (serverChanged) {
           needDir = true;
@@ -1399,6 +1437,7 @@ void start(const store::DeviceCfg &c) {
     std::lock_guard<std::mutex> g(cfgMtx);
     cfg = c;
   }
+  cartoKeySet(!c.cartoKey.empty(), c.cartoDay);
   curl_global_init(CURL_GLOBAL_DEFAULT);
   srand((unsigned)time(nullptr) ^ (unsigned)getpid());  // for WebSocket keys/masks only (not secrets)
   cardBegin();
