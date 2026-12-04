@@ -1040,10 +1040,10 @@ void loop() {
     {
       ui::MapPerf mp;
       ui::mapPerfTake(mp);
-      Serial.printf("[draw] last 30 s: %u passes; drawing the screen %u ms in all, %u redraws over 50 ms, %u over 200, %u over 500; of that: "
+      Serial.printf("[draw] last 30 s on %s: %u passes; drawing the screen %u ms in all, %u redraws over 50 ms, %u over 200, %u over 500; of that: "
                     "map picture %u ms (%u times), routes %u ms (%u times, %u lines, up to %d routes at once, %u of %u frames lean, %u kpx asked), "
                     "traffic panel %u ms (%u times); network events %u ms in all, radio %u ms, map update %u ms\n",
-                    (unsigned)lpPasses, (unsigned)lpSum[LP_DRAW], (unsigned)lpDrawOver[0], (unsigned)lpDrawOver[1], (unsigned)lpDrawOver[2],
+                    ui::screenNameForTest(), (unsigned)lpPasses, (unsigned)lpSum[LP_DRAW], (unsigned)lpDrawOver[0], (unsigned)lpDrawOver[1], (unsigned)lpDrawOver[2],
                     (unsigned)mp.mapMs, (unsigned)mp.mapDraws, (unsigned)mp.routesMs, (unsigned)mp.routeDraws, (unsigned)mp.lines, mp.routesMax,
                     (unsigned)mp.leanFrames, (unsigned)mp.frames, (unsigned)mp.dirtyKpx, (unsigned)mp.panelMs, (unsigned)mp.panelDraws,
                     (unsigned)lpSum[LP_NET], (unsigned)(lpSum[LP_RADIO] + lpSum[LP_TICK]), (unsigned)lpSum[LP_MAP]);

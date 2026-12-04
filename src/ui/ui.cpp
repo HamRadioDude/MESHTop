@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ui_int.h"
+#include "core/stamp.h"
 #include "core/textfix.h"
 
 namespace ui {
@@ -86,10 +87,17 @@ void setBtnColors(lv_obj_t *btn, uint32_t bg, uint32_t fg) {
   lv_obj_set_style_bg_color(btn, lv_color_hex(bg), 0);
   lv_obj_set_style_text_color(lv_obj_get_child(btn, 0), lv_color_hex(fg), 0);
 }
+// Showing, hiding or writing a label makes the graphics library draw it again, changed or not (and a label
+// that wraps makes its whole list be laid out again). So both only happen when something is different.
 static void hide(lv_obj_t *o, bool h) {
+  if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) == h) return;
   if (h) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
   else lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
+static void setText(lv_obj_t *label, const char *text) {
+  if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
+}
+static void setText(lv_obj_t *label, const std::string &text) { setText(label, text.c_str()); }
 static lv_obj_t *mkScroll(lv_obj_t *parent, int x, int y, int w, int h) {
   lv_obj_t *o = mkBox(parent, C_BG, LV_OPA_TRANSP);
   lv_obj_set_pos(o, x, y);
@@ -512,18 +520,28 @@ static void updateJoinBtn();
 static std::string curChan;  // channel name as listed
 struct CRow {
   lv_obj_t *box, *name, *last, *ago, *badge;
+  int8_t sel = -1, muted = -1;  // what its colours were last set for (-1: not yet)
 };
 static std::vector<CRow> chanRows;
 struct MRow {
   lv_obj_t *box, *who, *ago, *text, *meta;
+  int8_t fresh = -1;
 };
 static std::vector<MRow> msgRows;
+static int muteShown = -1, joinShown = -2;  // what the two buttons were last set for
+static std::string endKey;                  // channel and newest message the list was last scrolled to the end for
+// A channel's last 60 messages are asked for when it is opened. Until 3.1.47 that was every tap on it, the
+// one already open included, and every time the Chatter tab was opened: the same 15 to 18 KB again, 3 to 4
+// seconds each on NashMesh. The live feed keeps an open channel current, so once in this long is enough.
+constexpr uint32_t HISTORY_AGAIN_MS = 30000;
 
 static void selectChannel(const std::string &name) {
   curChan = name;
   for (auto &c : M->channels)
     if (Model::chKey(c.name) == Model::chKey(name)) {
       c.unread = 0;
+      if (c.histAsked && lv_tick_elaps(c.histAsked) < HISTORY_AGAIN_MS) continue;
+      c.histAsked = st::stamp(lv_tick_get());
       P->requestHistory(c.name, c.hash);
     }
   chanListDirty = msgDirty = true;
@@ -534,6 +552,9 @@ static void onChanRow(lv_event_t *e) {
   touched();
 }
 static void buildChannels(lv_obj_t *s) {
+  muteShown = -1;
+  joinShown = -2;
+  endKey.clear();
   chanList = mkScroll(s, 0, 0, 270, MAIN_H);
   lv_obj_set_style_bg_color(chanList, lv_color_hex(T.listBg), 0);
   lv_obj_set_style_bg_opa(chanList, LV_OPA_COVER, 0);
@@ -617,19 +638,25 @@ static void renderChanList() {
     auto &c = M->channels[i];
     CRow &r = chanRow(i);
     bool sel = Model::chKey(c.name) == Model::chKey(curChan);
-    lv_obj_set_style_bg_color(r.box, lv_color_hex(sel ? T.sel : T.listBg), 0);
-    lv_obj_set_style_border_side(r.box, sel ? (lv_border_side_t)(LV_BORDER_SIDE_LEFT | LV_BORDER_SIDE_BOTTOM) : LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_color(r.box, lv_color_hex(sel ? C_ACC : T.listLine), 0);
-    lv_obj_set_style_border_width(r.box, sel ? 3 : 1, 0);
+    if (r.sel != (int8_t)sel) {
+      r.sel = sel;
+      lv_obj_set_style_bg_color(r.box, lv_color_hex(sel ? T.sel : T.listBg), 0);
+      lv_obj_set_style_border_side(r.box, sel ? (lv_border_side_t)(LV_BORDER_SIDE_LEFT | LV_BORDER_SIDE_BOTTOM) : LV_BORDER_SIDE_BOTTOM, 0);
+      lv_obj_set_style_border_color(r.box, lv_color_hex(sel ? C_ACC : T.listLine), 0);
+      lv_obj_set_style_border_width(r.box, sel ? 3 : 1, 0);
+    }
     bool muted = M->isMuted(c.name);
-    lv_label_set_text(r.name, ((muted ? LV_SYMBOL_MUTE "  " : "") + displayName(c.name)).c_str());
-    lv_obj_set_style_text_color(r.name, lv_color_hex(muted ? C_DIM : C_TEXT), 0);
-    lv_obj_set_style_bg_color(r.badge, lv_color_hex(muted ? C_DIM2 : C_AT), 0);
+    setText(r.name, (muted ? LV_SYMBOL_MUTE "  " : "") + displayName(c.name));
+    if (r.muted != (int8_t)muted) {
+      r.muted = muted;
+      lv_obj_set_style_text_color(r.name, lv_color_hex(muted ? C_DIM : C_TEXT), 0);
+      lv_obj_set_style_bg_color(r.badge, lv_color_hex(muted ? C_DIM2 : C_AT), 0);
+    }
     std::string last = c.who.empty() ? c.last : c.who + ": " + c.last;
-    lv_label_set_text(r.last, last.empty() ? "-" : st::displayText(last).c_str());
-    lv_label_set_text(r.ago, ago(c.ts).c_str());
+    setText(r.last, last.empty() ? std::string("-") : st::displayText(last));
+    setText(r.ago, ago(c.ts));
     if (c.unread > 0) {
-      lv_label_set_text_fmt(lv_obj_get_child(r.badge, 0), "%d", std::min(c.unread, 99));
+      setText(lv_obj_get_child(r.badge, 0), std::to_string(std::min(c.unread, 99)));
       hide(r.badge, false);
     } else hide(r.badge, true);
     hide(r.box, false);
@@ -666,6 +693,8 @@ static MRow &msgRow(size_t i) {
 static void updateJoinBtn() {
   if (!chanJoinBtn) return;
   int st = curChan.empty() ? -1 : chatterJoinState(curChan);
+  if (st == joinShown) return;
+  joinShown = st;
   if (st < 0) {
     lv_obj_add_flag(chanJoinBtn, LV_OBJ_FLAG_HIDDEN);
     return;
@@ -677,8 +706,9 @@ static void updateJoinBtn() {
 static void renderMessages(bool toEnd) {
   if (curChan.empty() && !M->channels.empty()) curChan = M->channels[0].name;
   size_t n = 0;
+  std::string newest;
   if (!curChan.empty()) {
-    lv_label_set_text(chanName, curChan.c_str());
+    setText(chanName, curChan);
     int count = 0;
     for (auto &c : M->channels)
       if (Model::chKey(c.name) == Model::chKey(curChan)) count = c.count;
@@ -687,9 +717,9 @@ static void renderMessages(bool toEnd) {
       auto &list = it->second;
       for (auto &m : list) {
         MRow &r = msgRow(n++);
-        lv_label_set_text(r.who, displayName(m.who).c_str());
-        lv_label_set_text(r.ago, ago(m.ts).c_str());
-        lv_label_set_text(r.text, st::displayText(m.text).c_str());
+        setText(r.who, displayName(m.who));
+        setText(r.ago, ago(m.ts));
+        setText(r.text, st::displayText(m.text));
         std::string meta;
         if (m.rep > 1) meta += "heard x" + std::to_string(m.rep);
         if (m.hops >= 0) meta += std::string(meta.empty() ? "" : "  |  ") + std::to_string(m.hops) + (m.hops == 1 ? " hop" : " hops");
@@ -698,23 +728,34 @@ static void renderMessages(bool toEnd) {
           meta += "  |  via " + m.obs[0];
           if (m.obs.size() > 1) meta += " +" + std::to_string(m.obs.size() - 1);
         }
-        lv_label_set_text(r.meta, meta.c_str());
-        lv_obj_set_style_border_color(r.box, lv_color_hex(m.fresh ? T.fresh : C_LINE), 0);
+        setText(r.meta, meta);
+        if (r.fresh != (int8_t)m.fresh) {
+          r.fresh = m.fresh;
+          lv_obj_set_style_border_color(r.box, lv_color_hex(m.fresh ? T.fresh : C_LINE), 0);
+        }
         hide(r.box, false);
       }
+      if (!list.empty()) newest = list.back().id + "|" + list.back().who + "|" + std::to_string(list.back().ts);
     }
     bool muted = M->isMuted(curChan);
-    if (muted) lv_label_set_text(chanSub, "Muted: no alerts or sounds from this channel");
-    else lv_label_set_text_fmt(chanSub, "%d messages on the server  |  live messages appear here", count);
-    setBtnText(chanMuteBtn, muted ? LV_SYMBOL_MUTE "  Muted" : LV_SYMBOL_BELL "  Mute");
-    setBtnColors(chanMuteBtn, muted ? 0xFFB547 : C_BTN, muted ? 0x0A0E13 : C_TEXT);
+    if (muted) setText(chanSub, "Muted: no alerts or sounds from this channel");
+    else setText(chanSub, std::to_string(count) + " messages on the server  |  live messages appear here");
+    if (muteShown != (int)muted) {
+      muteShown = muted;
+      setBtnText(chanMuteBtn, muted ? LV_SYMBOL_MUTE "  Muted" : LV_SYMBOL_BELL "  Mute");
+      setBtnColors(chanMuteBtn, muted ? 0xFFB547 : C_BTN, muted ? 0x0A0E13 : C_TEXT);
+    }
   }
   hide(chanMuteBtn, curChan.empty());
   updateJoinBtn();
   for (size_t i = n; i < msgRows.size(); i++) hide(msgRows[i].box, true);
-  lv_label_set_text(msgEmpty, curChan.empty() ? "Channels appear once CoreScope sends them." : "No recent messages on this channel.");
+  setText(msgEmpty, curChan.empty() ? "Channels appear once CoreScope sends them." : "No recent messages on this channel.");
   hide(msgEmpty, n > 0);
-  if (toEnd) {
+  // To the newest message when there is a new one or another channel was opened: not for every copy of a
+  // message another observer heard, which pulled the list back down while it was being read.
+  std::string key = Model::chKey(curChan) + "|" + std::to_string(n) + "|" + newest;
+  if (toEnd && key != endKey) {
+    endKey = key;
     lv_obj_update_layout(msgList);
     lv_obj_scroll_to_y(msgList, LV_COORD_MAX, LV_ANIM_OFF);
   }
@@ -1361,7 +1402,7 @@ void openFind(const char *q) {
 // ================================================================ ALERTS
 static lv_obj_t *alertsPanel, *alertsList, *alertsEmpty;
 static std::vector<lv_obj_t *> alertRows;
-static lv_obj_t *banner, *bannerBar, *bannerTitle, *bannerText, *flash;
+static lv_obj_t *banner, *bannerBar, *bannerTitle, *bannerText, *flash[4];
 static Alert bannerAlert;
 static lv_timer_t *bannerTimer;
 
@@ -1452,7 +1493,12 @@ void openAlerts() {
   updateTopBar();
 }
 
-static void flashOpa(void *o, int32_t v) { lv_obj_set_style_opa((lv_obj_t *)o, (lv_opa_t)v, 0); }
+// The edge flash of an alert is four bars, 10 pixels wide. Until 3.1.47 it was one box the size of the screen
+// with a border, faded as a whole: the graphics library drew the whole screen again for every step of the
+// fade (1.4 seconds), on whichever tab was showing. The bars are 25,000 pixels together, the screen 384,000.
+static void flashOpa(void *, int32_t v) {
+  for (lv_obj_t *b : flash) lv_obj_set_style_bg_opa(b, (lv_opa_t)v, 0);
+}
 static void buildBanner() {
   lv_obj_t *top = lv_layer_top();
   banner = mkBox(top, T.bannerBg, 245);
@@ -1488,13 +1534,17 @@ static void buildBanner() {
     lv_timer_pause(bannerTimer);
   }
 
-  flash = mkBox(top, C_ACC, LV_OPA_TRANSP);
-  lv_obj_set_size(flash, SCR_W, SCR_H);
-  lv_obj_set_style_border_width(flash, 10, 0);
-  lv_obj_set_style_border_color(flash, lv_color_hex(C_ACC), 0);
-  lv_obj_set_style_border_opa(flash, LV_OPA_COVER, 0);
-  lv_obj_set_style_opa(flash, 0, 0);
-  lv_obj_remove_flag(flash, LV_OBJ_FLAG_CLICKABLE);
+  for (int i = 0; i < 4; i++) {
+    flash[i] = mkBox(top, C_ACC, LV_OPA_TRANSP);
+    lv_obj_remove_flag(flash[i], LV_OBJ_FLAG_CLICKABLE);
+    if (i < 2) {  // top, bottom
+      lv_obj_set_size(flash[i], SCR_W, 10);
+      lv_obj_set_pos(flash[i], 0, i ? SCR_H - 10 : 0);
+    } else {  // left, right, between them
+      lv_obj_set_size(flash[i], 10, SCR_H - 20);
+      lv_obj_set_pos(flash[i], i == 3 ? SCR_W - 10 : 0, 10);
+    }
+  }
 }
 
 // ================================================================ first-run Wi-Fi setup
@@ -1937,10 +1987,10 @@ void onAlert(const Alert &a) {
   lv_timer_reset(bannerTimer);
   lv_timer_resume(bannerTimer);
   // edge flash in the alert colour
-  lv_obj_set_style_border_color(flash, lv_color_hex(a.color), 0);
+  for (lv_obj_t *b : flash) lv_obj_set_style_bg_color(b, lv_color_hex(a.color), 0);
   lv_anim_t an;
   lv_anim_init(&an);
-  lv_anim_set_var(&an, flash);
+  lv_anim_set_var(&an, flash[0]);
   lv_anim_set_exec_cb(&an, flashOpa);
   lv_anim_set_values(&an, 255, 0);
   lv_anim_set_duration(&an, 1400);

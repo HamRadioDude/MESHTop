@@ -37,6 +37,9 @@ struct FeedRow {
   lv_obj_t *box, *tag, *ago, *who, *det;
 };
 static FeedRow frows[5];
+// the colours last given to each row (forgotten when the screens are built again: new objects, perhaps a new theme)
+static uint32_t tagCol[5], boxCol[5], lineCol = 0;
+static bool colSet[5] = {false, false, false, false, false}, lineSet = false;
 static lv_obj_t *feedEmpty;
 
 static uint16_t *buf = nullptr;
@@ -63,6 +66,11 @@ struct Anim {
   int lastStep = -1;    // the fading step the faint line was drawn at
   bool glowGone = false;
   bool hasLine = true;  // its faint line is drawn (not always, when the panel can't keep up: see `lean`)
+  // where its points are on the screen, worked out once for each view of the map (3.1.45, see ensureScr)
+  std::vector<double> mx, my;
+  std::vector<lv_point_precise_t> scr;
+  std::vector<float> cum;
+  uint32_t scrGen = 0;
 };
 struct Pulse {
   LatLon ll;
@@ -71,6 +79,9 @@ struct Pulse {
   bool small;
   lv_area_t box;
   bool hasBox;
+  double mx = -1, my = -1;
+  float sx = 0, sy = 0;
+  uint32_t scrGen = 0;
 };
 static std::vector<Anim> anims;
 static std::vector<Pulse> pulses;
@@ -439,6 +450,65 @@ static void seg(lv_layer_t *layer, lv_draw_line_dsc_t &d, lv_point_precise_t a, 
   d.round_start = rs;
   d.round_end = re;
 }
+// Where a point of a route is on the screen. The panel's processor does single-precision sums in hardware and
+// everything in double precision in software, and turning a latitude into a place on the map takes a power, a
+// sine and a logarithm in double precision. That was done for every point of every route for every strip of
+// every frame: the log of 3.1.44 shows the routes still taking a third of the panel's time with the lines
+// themselves already cheap. So: each point's place on the world map is worked out once, when the route is
+// made, and its place on the screen once for each view of the map (viewGen changes when the map is moved,
+// zoomed or dragged).
+static uint32_t viewGen = 1;
+static void viewCheck(const lv_area_t &co) {
+  static double kx = 0, ky = 0;
+  static int kz = -1, kdx = 0, kdy = 0, kox = 0, koy = 0;
+  if (kx == cwx && ky == cwy && kz == vZ && kdx == dragDx && kdy == dragDy && kox == co.x1 && koy == co.y1) return;
+  kx = cwx, ky = cwy, kz = vZ, kdx = dragDx, kdy = dragDy, kox = co.x1, koy = co.y1;
+  viewGen++;
+}
+static inline void placeOnScreen(double mx, double my, const lv_area_t &co, float &sx, float &sy) {
+  double s = std::ldexp((double)TILE, vZ);
+  sx = (float)(mx * s - cwx + W / 2.0 + dragDx) + co.x1;
+  sy = (float)(my * s - cwy + H / 2.0 + dragDy) + co.y1;
+}
+static void ensureScr(Anim &a, const lv_area_t &co) {
+  if (a.mx.size() != a.pts.size()) {
+    a.mx.resize(a.pts.size());
+    a.my.resize(a.pts.size());
+    for (size_t i = 0; i < a.pts.size(); i++) {
+      worldXY(a.pts[i].lat, a.pts[i].lon, 0, a.mx[i], a.my[i]);
+      a.mx[i] /= TILE;
+      a.my[i] /= TILE;
+    }
+    a.scrGen = 0;
+  }
+  if (a.scrGen == viewGen) return;
+  a.scrGen = viewGen;
+  a.scr.resize(a.pts.size());
+  a.cum.assign(1, 0.f);
+  for (size_t i = 0; i < a.pts.size(); i++) {
+    float x, y;
+    placeOnScreen(a.mx[i], a.my[i], co, x, y);
+    a.scr[i] = {x, y};
+  }
+  for (size_t k = 1; k < a.scr.size(); k++) a.cum.push_back(a.cum[k - 1] + std::hypot(a.scr[k].x - a.scr[k - 1].x, a.scr[k].y - a.scr[k - 1].y));
+}
+static void ensureScr(Pulse &p, const lv_area_t &co) {
+  if (p.mx < 0) {
+    worldXY(p.ll.lat, p.ll.lon, 0, p.mx, p.my);
+    p.mx /= TILE;
+    p.my /= TILE;
+    p.scrGen = 0;
+  }
+  if (p.scrGen == viewGen) return;
+  p.scrGen = viewGen;
+  placeOnScreen(p.mx, p.my, co, p.sx, p.sy);
+}
+// Routes are not drawn under the traffic panel (3.1.45). The panel lets hardly anything through, but every
+// route that passed under it made the panel be drawn again, text and all: 2 to 2.5 seconds of every 30.
+static lv_area_t noDraw;
+static bool noDrawOn = false, fastOk = false;
+static inline bool hiddenUnderPanel(int x, int y) { return noDrawOn && x >= noDraw.x1 && x <= noDraw.x2 && y >= noDraw.y1 && y <= noDraw.y2; }
+
 // The panel's log (3.1.43, NashMesh) put a number on the library's line drawing: about 0.6 ms for every line
 // handed over, however short, and 6,000 to 15,000 of them every half minute: a third of the panel's time went
 // into the routes, at four to six frames a second. Setting a line up costs the library more than drawing it.
@@ -461,7 +531,7 @@ static bool fastLine(lv_layer_t *layer, float x0, float y0, float x1, float y1, 
   uint8_t *base = db->data;
   auto blend = [&](int x, int y, float cov) {
     uint32_t a = (uint32_t)(opa * (cov >= 1 ? 1.f : cov));
-    if (a < 4) return;
+    if (a < 4 || hiddenUnderPanel(x, y)) return;
     uint16_t *px = (uint16_t *)(base + (size_t)(y - ba.y1) * stride) + (x - ba.x1);
     uint32_t bg = *px, br = bg >> 11, bgn = (bg >> 5) & 63, bb = bg & 31;
     br += ((int32_t)(fr - br) * (int32_t)a) / 256;
@@ -470,6 +540,7 @@ static bool fastLine(lv_layer_t *layer, float x0, float y0, float x1, float y1, 
     *px = (uint16_t)((br << 11) | (bgn << 5) | bb);
   };
   pfLines++;
+  fastOk = true;
   if (std::fabs(dx) >= std::fabs(dy)) {  // flatter than steep: go along x, a few pixels up and down at each step
     if (dx < 0) {
       std::swap(x0, x1);
@@ -517,6 +588,36 @@ static bool fastLine(lv_layer_t *layer, float x0, float y0, float x1, float y1, 
         float cov = hw + 0.5f - std::fabs(x - xc) * cs;
         if (cov > 0) blend(x, y, cov);
       }
+    }
+  }
+  return true;
+}
+// A filled dot (ringW <= 0) or a ring ringW wide with radius r, the same quick way. The library's circles and
+// arcs are worked out with masks over their whole box, like its lines.
+static bool fastDisc(lv_layer_t *layer, float cx, float cy, float r, float ringW, uint32_t color, int opa) {
+  lv_draw_buf_t *db = layer->draw_buf;
+  if (benchOldWay || !db || !db->data || layer->color_format != LV_COLOR_FORMAT_RGB565) return false;
+  const lv_area_t &ba = layer->buf_area, &ca = layer->_clip_area;
+  int cx1 = std::max(ba.x1, ca.x1), cy1 = std::max(ba.y1, ca.y1), cx2 = std::min(ba.x2, ca.x2), cy2 = std::min(ba.y2, ca.y2);
+  if (cx2 < cx1 || cy2 < cy1) return true;
+  if (cx2 - ba.x1 >= (int)db->header.w || cy2 - ba.y1 >= (int)db->header.h) return false;
+  float ext = r + (ringW > 0 ? ringW * 0.5f : 0) + 1;
+  int x0 = std::max((int)std::floor(cx - ext), cx1), x1 = std::min((int)std::ceil(cx + ext), cx2);
+  int y0 = std::max((int)std::floor(cy - ext), cy1), y1 = std::min((int)std::ceil(cy + ext), cy2);
+  const uint32_t fr = (color >> 19) & 31, fg = (color >> 10) & 63, fb = (color >> 3) & 31;
+  for (int y = y0; y <= y1; y++) {
+    uint16_t *row = (uint16_t *)(db->data + (size_t)(y - ba.y1) * db->header.stride);
+    for (int x = x0; x <= x1; x++) {
+      float d = std::hypot(x - cx, y - cy);
+      float cov = ringW > 0 ? ringW * 0.5f + 0.5f - std::fabs(d - r) : r + 0.5f - d;
+      if (cov <= 0 || hiddenUnderPanel(x, y)) continue;
+      uint32_t a = (uint32_t)(opa * (cov >= 1 ? 1.f : cov));
+      if (a < 4) continue;
+      uint32_t bg = row[x - ba.x1], br = bg >> 11, bgn = (bg >> 5) & 63, bb = bg & 31;
+      br += ((int32_t)(fr - br) * (int32_t)a) / 256;
+      bgn += ((int32_t)(fg - bgn) * (int32_t)a) / 256;
+      bb += ((int32_t)(fb - bb) * (int32_t)a) / 256;
+      row[x - ba.x1] = (uint16_t)((br << 11) | (bgn << 5) | bb);
     }
   }
   return true;
@@ -640,9 +741,20 @@ static inline uint32_t usNow() {
 enum { PF_MAP, PF_ROUTES, PF_PANEL, PF_COUNT };
 static uint32_t pfUs[PF_COUNT], pfCalls[PF_COUNT], pfT0[PF_COUNT], pfFrames, pfDirtyPx, pfLeanFrames;
 static int pfRoutesMax;
-static void pfBegin(lv_event_t *e) { pfT0[(intptr_t)lv_event_get_user_data(e)] = usNow(); }
+// "Done drawing" can come without a "begin": when only a small piece of a thing is drawn again and something
+// inside it covers that piece, the library starts with the inner thing and only tells the outer one "done".
+// In 3.1.46, once the traffic panel was drawn in small pieces, that made its time come out as 20 seconds of
+// every 30: each stray "done" was counted from a "begin" long before.
+static bool pfOpen[3];
+static void pfBegin(lv_event_t *e) {
+  int k = (int)(intptr_t)lv_event_get_user_data(e);
+  pfT0[k] = usNow();
+  pfOpen[k] = true;
+}
 static void pfEnd(lv_event_t *e) {
   int k = (int)(intptr_t)lv_event_get_user_data(e);
+  if (!pfOpen[k]) return;
+  pfOpen[k] = false;
   pfUs[k] += usNow() - pfT0[k];
   pfCalls[k]++;
 }
@@ -700,11 +812,13 @@ static void fxDraw(lv_event_t *e) {
   lv_layer_t *layer = lv_event_get_layer(e);
   lv_area_t co;
   lv_obj_get_coords(fx, &co);
+  viewCheck(co);
   if (!pinStops.empty()) drawPin(layer, co);
-  std::vector<lv_point_precise_t> pts;
-  std::vector<float> cum;
   for (auto &a : anims) {
-    screenPts(a.pts, co.x1, co.y1, pts, cum);
+    ensureScr(a, co);
+    const auto &pts = a.scr;
+    const auto &cum = a.cum;
+    if (pts.empty()) continue;
     float L = cum.back();
     float prog;
     int step = fadeStep(a, fxNow, &prog);
@@ -719,29 +833,33 @@ static void fxDraw(lv_event_t *e) {
       strokeRange(layer, pts, cum, tail, head, a.color, 3, 255);
       float hx, hy;
       pointAt(pts, cum, head, hx, hy);
-      lv_draw_rect_dsc_t rd;
-      lv_draw_rect_dsc_init(&rd);
-      rd.bg_color = T.dark ? lv_color_white() : lv_color_hex(0x10161D);
-      rd.bg_opa = 242;
-      rd.radius = LV_RADIUS_CIRCLE;
-      lv_area_t ar = {(int32_t)hx - 3, (int32_t)hy - 3, (int32_t)hx + 3, (int32_t)hy + 3};
-      lv_draw_rect(layer, &rd, &ar);
+      if (!fastDisc(layer, hx, hy, 3, 0, T.dark ? 0xFFFFFF : 0x10161D, 242)) {
+        lv_draw_rect_dsc_t rd;
+        lv_draw_rect_dsc_init(&rd);
+        rd.bg_color = T.dark ? lv_color_white() : lv_color_hex(0x10161D);
+        rd.bg_opa = 242;
+        rd.radius = LV_RADIUS_CIRCLE;
+        lv_area_t ar = {(int32_t)hx - 3, (int32_t)hy - 3, (int32_t)hx + 3, (int32_t)hy + 3};
+        lv_draw_rect(layer, &rd, &ar);
+      }
     }
   }
   for (auto &p : pulses) {
     float age = (float)(fxNow - p.t0) / (p.small ? 700 : 1100);
     if (age >= 1 || age < 0) continue;
-    float x, y;
-    toScreen(p.ll.lat, p.ll.lon, x, y);
+    ensureScr(p, co);
+    float radius = (p.small ? 4 : 5) + age * (p.small ? 10 : 20);
+    int opa = (int)((1 - age) * 0.9f * 255);
+    if (fastDisc(layer, p.sx, p.sy, radius - 1, 2, p.color, opa)) continue;
     lv_draw_arc_dsc_t ad;
     lv_draw_arc_dsc_init(&ad);
     ad.color = lv_color_hex(p.color);
     ad.width = 2;
-    ad.opa = (lv_opa_t)((1 - age) * 0.9f * 255);
+    ad.opa = (lv_opa_t)opa;
     ad.start_angle = 0;
     ad.end_angle = 360;
-    ad.center = {(int32_t)x + co.x1, (int32_t)y + co.y1};
-    ad.radius = (uint16_t)((p.small ? 4 : 5) + age * (p.small ? 10 : 20));
+    ad.center = {(int32_t)p.sx, (int32_t)p.sy};
+    ad.radius = (uint16_t)radius;
     lv_draw_arc(layer, &ad);
   }
 }
@@ -823,8 +941,33 @@ static void fxTimer(lv_timer_t *) {
   dirty.clear();
   lv_area_t co;
   lv_obj_get_coords(fx, &co);
-  std::vector<lv_point_precise_t> pts;
-  std::vector<float> cum;
+  viewCheck(co);
+  // routes stay out from under the traffic panel, but only once the quick drawing is known to work here
+  {
+    bool on = fastOk && feedPanel && !lv_obj_has_flag(feedPanel, LV_OBJ_FLAG_HIDDEN);
+    lv_area_t box = noDraw;
+    if (on) lv_obj_get_coords(feedPanel, &box);
+    bool changed = on != noDrawOn || (on && (box.x1 != noDraw.x1 || box.y1 != noDraw.y1 || box.x2 != noDraw.x2 || box.y2 != noDraw.y2));
+    noDrawOn = on;
+    noDraw = box;
+    if (changed) lv_obj_invalidate(fx);  // the panel was folded, unfolded or moved: routes there show or go
+  }
+  static const std::vector<lv_point_precise_t> noPts;
+  static const std::vector<float> noCum;
+  const std::vector<lv_point_precise_t> *ptsP = &noPts;
+  const std::vector<float> *cumP = &noCum;
+  // the box around a set of screen points, kept inside the map
+  auto boxAround = [&](const std::vector<lv_point_precise_t> &q, int pad, lv_area_t &out) {
+    float x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (auto &v : q) {
+      x0 = std::fmin(x0, v.x);
+      y0 = std::fmin(y0, v.y);
+      x1 = std::fmax(x1, v.x);
+      y1 = std::fmax(y1, v.y);
+    }
+    out = {std::max((int32_t)x0 - pad, co.x1), std::max((int32_t)y0 - pad, co.y1), std::min((int32_t)x1 + pad, co.x2), std::min((int32_t)y1 + pad, co.y2)};
+    return !q.empty() && out.x2 >= out.x1 && out.y2 >= out.y1;
+  };
   // the box around the route between two distances along it, with room for the glow and the head's dot
   auto invalidateRange = [&](float d0, float d1) {
     float x, y, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
@@ -834,12 +977,12 @@ static void fxTimer(lv_timer_t *) {
       x1 = std::fmax(x1, px);
       y1 = std::fmax(y1, py);
     };
-    pointAt(pts, cum, d0, x, y);
+    pointAt(*ptsP, *cumP, d0, x, y);
     take(x, y);
-    pointAt(pts, cum, d1, x, y);
+    pointAt(*ptsP, *cumP, d1, x, y);
     take(x, y);
-    for (size_t k = 0; k < pts.size(); k++)
-      if (cum[k] > d0 && cum[k] < d1) take(pts[k].x, pts[k].y);
+    for (size_t k = 0; k < ptsP->size(); k++)
+      if ((*cumP)[k] > d0 && (*cumP)[k] < d1) take((*ptsP)[k].x, (*ptsP)[k].y);
     lv_area_t r = {(int32_t)x0 - 12, (int32_t)y0 - 12, (int32_t)x1 + 12, (int32_t)y1 + 12};
     r.x1 = std::max(r.x1, co.x1);
     r.y1 = std::max(r.y1, co.y1);
@@ -866,14 +1009,16 @@ static void fxTimer(lv_timer_t *) {
       if (a.hasBox) dirtyAdd(a.box);
     }
     if (benchOldWay && a.hasBox) lv_obj_invalidate_area(fx, &a.box);  // 3.1.41: the whole box, every frame
-    a.hasBox = boxOf(a.pts, 12, a.box);
+    ensureScr(a, co);
+    a.hasBox = boxAround(a.scr, 12, a.box);
     if (benchOldWay) {
       if (a.hasBox) lv_obj_invalidate_area(fx, &a.box);
       i++;
       continue;
     }
-    screenPts(a.pts, co.x1, co.y1, pts, cum);
-    float L = cum.back(), head = headAt(prog, L);
+    ptsP = &a.scr;
+    cumP = &a.cum;
+    float L = a.cum.empty() ? 0 : a.cum.back(), head = headAt(prog, L);
     if (prog <= 1.15f) {  // travelling: the head, its glow, and the new piece of line behind it
       float from = a.lastHead < 0 ? 0 : std::fmin(a.lastHead, head);
       invalidateRange(std::fmax(0.f, from - GLOW_LEN - 4), std::fmin(L, std::fmax(a.lastHead, head) + 4));
@@ -896,17 +1041,31 @@ static void fxTimer(lv_timer_t *) {
       pulses.erase(pulses.begin() + i);
       continue;
     }
-    p.hasBox = boxOf({p.ll}, 30, p.box);
+    ensureScr(p, co);
+    p.hasBox = boxAround({{p.sx, p.sy}}, 30, p.box);
     if (p.hasBox) dirtyAdd(p.box);
     i++;
   }
   pfFrames++;
   if (lean) pfLeanFrames++;
   pfRoutesMax = std::max(pfRoutesMax, (int)anims.size());
-  for (auto &d : dirty) {
+  auto ask = [&](const lv_area_t &d) {
+    if (d.x2 < d.x1 || d.y2 < d.y1) return;
     benchDirty += areaOf(d);
     pfDirtyPx += (uint32_t)areaOf(d);
     lv_obj_invalidate_area(fx, &d);
+  };
+  for (auto &d : dirty) {
+    const lv_area_t &n = noDraw;
+    if (!noDrawOn || d.x2 < n.x1 || d.x1 > n.x2 || d.y2 < n.y1 || d.y1 > n.y2) {
+      ask(d);
+      continue;
+    }
+    // what is left of the box around the traffic panel: above, below, left and right of it
+    ask({d.x1, d.y1, d.x2, std::min(d.y2, n.y1 - 1)});
+    ask({d.x1, std::max(d.y1, n.y2 + 1), d.x2, d.y2});
+    ask({d.x1, std::max(d.y1, n.y1), std::min(d.x2, n.x1 - 1), std::min(d.y2, n.y2)});
+    ask({std::max(d.x1, n.x2 + 1), std::max(d.y1, n.y1), d.x2, std::min(d.y2, n.y2)});
   }
 }
 
@@ -1189,6 +1348,8 @@ static void onPause(lv_event_t *) {
 static lv_obj_t *themeBtn;
 static void onThemeBtn(lv_event_t *) { toggleTheme(); }
 void mapResetObjects() {
+  for (bool &b : colSet) b = false;
+  lineSet = false;
   anims.clear();
   pulses.clear();
   selKey.clear();
@@ -1221,6 +1382,19 @@ void mapShownChanged(bool v) {
 int mapNodesOnMap() { return onMap; }
 
 // ---------------------------------------------------------------- map feed
+// The traffic panel's rows are written again four times a second while traffic flows and once a second
+// otherwise (the "3s", "4s" ages). Until 3.1.45 every label, colour and "show this row" was set again each
+// time, changed or not, and the graphics library draws a thing again whenever it is set: the whole panel, ten
+// strips of it, every second at the least (1.2 to 2.9 seconds of every 30 in the [draw] log lines). Now only
+// what is different is set.
+static void setIfChanged(lv_obj_t *label, const char *text) {
+  if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
+}
+static void showIf(lv_obj_t *o, bool show) {
+  bool hidden = lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN);
+  if (show && hidden) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+  else if (!show && !hidden) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
 void mapRenderFeed() {
   int shown = 0;
   const Route *latest = nullptr;
@@ -1228,32 +1402,43 @@ void mapRenderFeed() {
     if (shown >= 5) break;
     if (!passes(r)) continue;
     if (!latest) latest = &r;
+    int k = shown;
     FeedRow &fr = frows[shown++];
-    uint32_t c = gcol(r.group);
-    lv_label_set_text(fr.tag, r.label.c_str());
-    lv_obj_set_style_text_color(fr.tag, lv_color_hex(c), 0);
-    lv_label_set_text(fr.ago, ago(r.ts).c_str());
-    lv_label_set_text(fr.who, st::displayName(r.who).c_str());
-    lv_label_set_text(fr.det, feedDetail(r).c_str());
-    lv_obj_set_style_border_color(fr.box, lv_color_hex(r.mine ? T.ring : c), 0);
-    lv_obj_remove_flag(fr.box, LV_OBJ_FLAG_HIDDEN);
+    uint32_t c = gcol(r.group), edge = r.mine ? T.ring : c;
+    setIfChanged(fr.tag, r.label.c_str());
+    setIfChanged(fr.ago, ago(r.ts).c_str());
+    setIfChanged(fr.who, st::displayName(r.who).c_str());
+    setIfChanged(fr.det, feedDetail(r).c_str());
+    if (!colSet[k] || tagCol[k] != c) {
+      tagCol[k] = c;
+      lv_obj_set_style_text_color(fr.tag, lv_color_hex(c), 0);
+    }
+    if (!colSet[k] || boxCol[k] != edge) {
+      boxCol[k] = edge;
+      lv_obj_set_style_border_color(fr.box, lv_color_hex(edge), 0);
+    }
+    colSet[k] = true;
+    showIf(fr.box, true);
   }
-  for (int i = shown; i < 5; i++) lv_obj_add_flag(frows[i].box, LV_OBJ_FLAG_HIDDEN);
-  if (shown) lv_obj_add_flag(feedEmpty, LV_OBJ_FLAG_HIDDEN);
-  else lv_obj_remove_flag(feedEmpty, LV_OBJ_FLAG_HIDDEN);
+  for (int i = shown; i < 5; i++) showIf(frows[i].box, false);
+  showIf(feedEmpty, shown == 0);
   // the folded line: the latest packet
   if (feedLineTag) {
     if (latest) {
-      lv_label_set_text(feedLineTag, latest->label.c_str());
-      lv_obj_set_style_text_color(feedLineTag, lv_color_hex(gcol(latest->group)), 0);
-      lv_label_set_text(feedLineWho, latest->who.c_str());
-      lv_label_set_text(feedLineAgo, ago(latest->ts).c_str());
+      uint32_t c = gcol(latest->group);
+      setIfChanged(feedLineTag, latest->label.c_str());
+      if (!lineSet || lineCol != c) lv_obj_set_style_text_color(feedLineTag, lv_color_hex(c), 0);
+      lineCol = c;
+      setIfChanged(feedLineWho, latest->who.c_str());
+      setIfChanged(feedLineAgo, ago(latest->ts).c_str());
     } else {
-      lv_label_set_text(feedLineTag, "LIVE");
-      lv_obj_set_style_text_color(feedLineTag, lv_color_hex(C_ACC), 0);
-      lv_label_set_text(feedLineWho, "Waiting for traffic");
-      lv_label_set_text(feedLineAgo, "");
+      setIfChanged(feedLineTag, "LIVE");
+      if (!lineSet || lineCol != C_ACC) lv_obj_set_style_text_color(feedLineTag, lv_color_hex(C_ACC), 0);
+      lineCol = C_ACC;
+      setIfChanged(feedLineWho, "Waiting for traffic");
+      setIfChanged(feedLineAgo, "");
     }
+    lineSet = true;
   }
 }
 

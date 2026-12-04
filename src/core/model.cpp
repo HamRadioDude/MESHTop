@@ -425,7 +425,10 @@ void Model::setChannels(std::vector<ChannelInfo> ch) {
   // keep unread counts we already had
   for (auto &c : ch)
     for (auto &old : channels)
-      if (chKey(old.name) == chKey(c.name)) c.unread = old.unread;
+      if (chKey(old.name) == chKey(c.name)) {
+        c.unread = old.unread;
+        c.histAsked = old.histAsked;
+      }
   std::sort(ch.begin(), ch.end(), [](const ChannelInfo &a, const ChannelInfo &b) { return a.ts > b.ts; });
   if (ch.size() > 40) ch.resize(40);
   channels = std::move(ch);

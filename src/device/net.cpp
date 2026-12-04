@@ -40,6 +40,7 @@
 #include "web.h"
 #include "limits.h"
 #include "core/server.h"
+#include "core/stamp.h"
 #include "net_int.h"
 #include "core/tiles.h"
 
@@ -452,7 +453,7 @@ static void startFeedEarly();  // further down, with the live feed
 static bool feedLive();
 static void dirStatus(st::ConnState c, const std::string &m) {
   if (!dirQuiet) setStatus(c, m);
-  else Serial.printf("[corescope] background refresh: %s\n", m.c_str());
+  else Serial.printf("[corescope] with the live feed up: %s\n", m.c_str());
 }
 // Your area's centre, once looked up. The node list keeps nodes within your radius plus a margin (and nodes with
 // no location, which paths still need): a big regional CoreScope can list thousands of nodes far beyond your map.
@@ -587,14 +588,25 @@ static bool loadDirectory() {
     seen.loaded = total;
     seen.pageSize = NODE_PAGE;
     bool more = st::morePages(seen);
-    Serial.printf("[nodes] page %d: %d nodes (so far %d of %d, kept %d near you, more=%d%s)  internal free %u (lowest %u)\n", page, got, total,
-                  seen.serverTotal, kept, more, seen.hasMoreKnown ? "" : ", worked out: the server doesn't say",
+    // some servers give the size of the whole list as "total", others the size of this page: only say "of N"
+    // when N can be the whole list
+    char ofN[24] = "";
+    if (seen.serverTotal > total || (!more && seen.serverTotal == total)) snprintf(ofN, sizeof ofN, " of %d", seen.serverTotal);
+    Serial.printf("[nodes] page %d: %d nodes (so far %d%s, kept %d near you, more=%d%s)  internal free %u (lowest %u)\n", page, got, total,
+                  ofN, kept, more, seen.hasMoreKnown ? "" : ", worked out: the server doesn't say",
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     if (!more || got == 0) break;
     // A long list on a slow server takes minutes (NashMesh: 19 pages at 5 to 17 s each). Until 3.1.40 the live
     // feed only started after the last page, and two minutes without it reads as "CoreScope unreachable".
     // Start it after the first page; once it is connected the status stays LIVE and the rest loads quietly.
     if (page == 0) startFeedEarly();
+    // Connecting the feed takes many small steps, and this loop only comes round once a page (3 to 5 seconds
+    // on NashMesh): in a log of 3.1.44 the feed was still not up when the list was done, over two minutes
+    // later. So give it up to a second and a half here, until it is connected.
+    for (uint32_t t0 = millis(); !feedLive() && millis() - t0 < 1500;) {
+      ws.loop();
+      vTaskDelay(pdMS_TO_TICKS(15));
+    }
     if (feedLive()) dirQuiet = true;
     ws.loop();
     web::loop();
@@ -1212,6 +1224,7 @@ static void task(void *) {
                  false, false);
   }
   bool online = false, needCenter = true, needDir = true;
+  uint32_t settleUntil = 0;  // after a change on the settings page: nothing is reloaded before this time
   uint32_t lastDir = 0, lastObs = 0, dirRetryAt = 0;
   int dirFails = 0;
   // After losing Wi-Fi we pace the retries ourselves. The Arduino default reconnects instantly after
@@ -1322,6 +1335,11 @@ static void task(void *) {
         bool areaChanged = r->cfg.s.area != cfg.s.area || r->cfg.s.radiusMi != cfg.s.radiusMi;  // either one: reload nodes near you
         bool tzChanged = r->cfg.tz != cfg.tz;
         cfg = r->cfg;
+        // A change made on the settings page: the browser is still being answered, and loads the page again
+        // straight away. Starting the look-up of the area, the new live feed and the node list in that same
+        // moment is what took internal memory lowest in the logs (479 bytes once, with three changes in a row).
+        // Let the page finish first.
+        if (areaChanged || serverChanged) settleUntil = st::stamp(millis() + 2000);
         if (areaChanged) needCenter = true;
         if (serverChanged) {
           needDir = true;
@@ -1411,7 +1429,9 @@ static void task(void *) {
       post(e);
     }
 
-    if (needCenter) {
+    bool settled = !settleUntil || (int32_t)(millis() - settleUntil) >= 0;
+    if (settled) settleUntil = 0;
+    if (needCenter && settled) {
       needCenter = false;
       if (geocode() && lastDir && !needDir) {  // new area: fetch the node list again for it
         needDir = true;
@@ -1436,7 +1456,7 @@ static void task(void *) {
       // The node list: at start (needDir), then refreshed hourly. Failures back off instead of asking a
       // struggling server again straight away: 30 s, 1, 2, 4, then every 5 min at start; 5, 10, 20, then
       // every 30 min for the hourly refresh (the old list stays in use meanwhile).
-      bool due = (int32_t)(now - dirRetryAt) >= 0 && (needDir || (lastDir && now - lastDir > 60 * 60000));
+      bool due = settled && (int32_t)(now - dirRetryAt) >= 0 && (needDir || (lastDir && now - lastDir > 60 * 60000));
       if (due) {
         dirQuiet = !needDir && wsLive;
         bool ok = loadDirectory();

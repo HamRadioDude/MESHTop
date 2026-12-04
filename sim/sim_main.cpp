@@ -48,7 +48,9 @@ alignas(64) static uint16_t fb[MESHTOP_W * MESHTOP_H];
 // route lines since 3.1.44, has to be right for both.
 static bool simStrips = false;
 alignas(64) static uint16_t stripBuf[MESHTOP_W * 12];
+static long flushedPx = 0;  // pixels sent to the screen (the Chatter benchmark counts them)
 static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
+  flushedPx += (long)(a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1);
   if (simStrips) {
     int w = a->x2 - a->x1 + 1;
     for (int y = a->y1; y <= a->y2; y++) memcpy(&fb[y * MESHTOP_W + a->x1], px + (size_t)(y - a->y1) * w * 2, (size_t)w * 2);
@@ -239,6 +241,8 @@ static void queueDm(uint8_t keyByte, const std::string &text) {
   pendingMsgs.push_back(f);
 }
 
+static int historyAsks = 0;  // how often a channel's messages were asked for
+constexpr int TOP_H_SIM = 40;
 class SimPlatform : public st::Platform {
  public:
   int64_t nowMs() override { return EPOCH0 + vticks; }
@@ -292,6 +296,7 @@ class SimPlatform : public st::Platform {
     ui::channelsChanged();
   }
   void requestHistory(const std::string &ch, const std::string &) override {
+    historyAsks++;
     demo.history(model, ch, nowMs());
     ui::historyChanged(ch);
   }
@@ -602,6 +607,54 @@ int main(int argc, char **argv) {
     run(1500);
     model.cfg.dimMode = dimWas;
     run(300);
+  }
+  if (getenv("MESHTOP_CHATBENCH")) {  // MESHTOP_CHATBENCH=1 MESHTOP_STRIPS=1 : what the Chatter tab draws in half a minute of a busy server
+    ui::showScreenByName("chan");
+    run(1500);
+    std::string cur = model.channels.empty() ? "Public" : model.channels[0].name;
+    std::string other = model.channels.size() > 1 ? model.channels[1].name : "#other";
+    flushedPx = 0;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    static std::map<std::string, std::pair<long, long>> inv;  // which areas were asked to be drawn again, how often, pixels
+    lv_display_add_event_cb(lv_display_get_default(), [](lv_event_t *e) {
+      lv_area_t *a = (lv_area_t *)lv_event_get_param(e);
+      char b[64];
+      snprintf(b, sizeof b, "%d,%d %dx%d", (int)a->x1, (int)a->y1, (int)(a->x2 - a->x1 + 1), (int)(a->y2 - a->y1 + 1));
+      auto &v = inv[b];
+      v.first++;
+      v.second += (long)(a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1);
+    }, LV_EVENT_INVALIDATE_AREA, nullptr);
+    auto invReport = [] {
+      std::vector<std::pair<long, std::string>> v;
+      for (auto &kv : inv) v.push_back({kv.second.second, kv.first + "  x" + std::to_string(kv.second.first)});
+      std::sort(v.rbegin(), v.rend());
+      for (size_t i = 0; i < v.size() && i < 8; i++) printf("  asked again: %6ld kpx  %s\n", v[i].first / 1000, v[i].second.c_str());
+    };
+    if (getenv("MESHTOP_CHATIDLE")) {
+      run(30000);
+      printf("CHATBENCH idle 30 s: %ld kpx drawn\n", flushedPx / 1000);
+      invReport();
+      return 0;
+    }
+    for (int msg = 0; msg < 10; msg++) {  // a message every 3 s, on the open channel and on another in turn, each heard by 28 observers
+      for (int ob = 0; ob < 28; ob++) {
+        st::PacketIn p;
+        p.hash = "bench" + std::to_string(msg);
+        p.channel = msg % 2 ? other : cur;
+        p.sender = "Bench";
+        p.text = "Benchmark message number " + std::to_string(msg);
+        p.observerName = "Observer " + std::to_string(ob);
+        p.typeName = "GRP_TXT";
+        model.handlePacket(p);
+        run(50);
+      }
+      run(3000 - 28 * 50);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    printf("CHATBENCH 30 s, 10 messages x 28 observers: %ld kpx drawn, %ld ms of this computer's time\n", flushedPx / 1000,
+           (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000));
+    return 0;
   }
   if (getenv("MESHTOP_BENCH")) {  // MESHTOP_BENCH=1 ./sim/build/scopething-sim : how long the map takes to redraw
     ui::showScreenByName("map");
@@ -967,6 +1020,22 @@ int main(int argc, char **argv) {
       }
       check(want && ui::chatterJoinStateForTest(want) == 0, "CHATTER offers to join a #channel that isn't on the radio");
       check(ui::chatterJoinStateForTest("Public") == 1, "...and shows Public as already on the radio");
+    }
+    {  // CHATTER: a channel's messages are asked for once, not on every tap or every visit to the tab
+      tap(135, TOP_H_SIM + 66 + 33);  // the second channel in the list
+      run(400);
+      int h1 = historyAsks;
+      tap(135, TOP_H_SIM + 66 + 33);
+      run(400);
+      ui::showScreenByName("map");
+      run(300);
+      ui::showScreenByName("chan");
+      run(400);
+      int h2 = historyAsks;
+      run(31000);
+      tap(135, TOP_H_SIM + 66 + 33);
+      run(400);
+      check(h2 == h1 && historyAsks == h1 + 1, "CHATTER: tapping the open channel or coming back to the tab doesn't download it again; half a minute later it does");
     }
     ui::showScreenByName("mesh");
     ui::showRadioSection("chats");

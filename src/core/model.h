@@ -72,6 +72,7 @@ struct ChannelInfo {
   int count = 0;
   int64_t ts = 0;
   int unread = 0;
+  uint32_t histAsked = 0;  // screen clock when its messages were last asked for (0: never); see selectChannel
 };
 
 struct ChatMsg {

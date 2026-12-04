@@ -2,6 +2,86 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## 3.1.48 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+3.1.47 on NashMesh: the map as on 3.1.46 (19 to 25 frames a second, longest pause 0.11 to 0.17 seconds), the
+traffic panel's time in the `[draw]` line now a real figure (about 1 second of every 30), internal memory no
+lower than 6,923 bytes through start-up and the node list. No setting was changed in that log, so it does not
+say whether the two-second wait of 3.1.47 is enough. New in it: with the Chatter tab showing, drawing took 18
+to 20 seconds of every 30, with pauses up to 0.84 seconds; and channels were downloaded again and again.
+- **The edge flash of an alert no longer draws the whole screen again.** It was one box the size of the
+  screen with a border, faded as a whole, so for the 1.4 seconds of every flash the graphics library drew the
+  whole screen for each step, on whichever tab was showing. It is now four bars, 10 pixels wide: the flash
+  looks the same and is a fifteenth of the pixels.
+- **The Chatter tab only draws what changed.** Every copy of a message that another observer heard (NashMesh
+  has 28 observers) wrote all the channel rows and all 60 messages of the open channel again, changed or not,
+  and the graphics library draws a thing again whenever it is written. The same fault the traffic panel had
+  until 3.1.45.
+- In the simulator, drawing in strips like the panel, half a minute of Chatter with ten messages heard by 28
+  observers each: 45,400 thousand pixels drawn before, 5,100 now. How much of the 18 to 20 seconds on the panel
+  each of the two changes takes away, the next log shows: the simulator's alerts come more often than a real
+  server's.
+- **The list of messages no longer jumps to the end for every copy of a message,** only when there is a new
+  message or another channel is opened. It could be pulled back down while being read.
+- **A channel's messages are downloaded once, not on every tap.** Tapping the channel that is already open,
+  or coming back to the Chatter tab, fetched its last 60 messages again (15 to 18 KB, 3 to 4 seconds each on
+  NashMesh). Now not again within half a minute; the live feed keeps the open channel current.
+- New test: tapping the open channel and coming back to the tab ask once; half a minute later, again.
+  `MESHTOP_CHATBENCH=1` in the simulator measures what the Chatter tab draws.
+- Not changed: the Wi-Fi receive buffers (the other candidate for the memory lows at settings changes). That
+  waits for a log with settings changes on 3.1.47 or this build.
+- Everything in 3.1.47 is included.
+
+## 3.1.47 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+3.1.46 on NashMesh: the longest pause in half a minute is now mostly 0.1 to 0.15 seconds (0.3 to 0.5 on
+3.1.45), with 15 to 27 frames a second (7 to 22) and hardly any redraw over 0.2 seconds. Two things from that
+log:
+- **Internal memory fell to 479 bytes** while the area was changed three times in a row on the settings page.
+  Nothing failed, but that is the edge. After a change on the settings page the panel now waits two seconds
+  before it looks the area up, reconnects the feed and reloads the node list, so that this does not start
+  while the browser is still being answered and loading the page again. Whether that is enough, the next log
+  shows; the other candidate (fewer Wi-Fi receive buffers) needs the framework rebuilt.
+- **The `[draw]` line's traffic panel time was wrong in 3.1.46** (20 seconds and more of every 30). The panel
+  is now drawn in small pieces, and for those the graphics library reports "done" without "begin"; each one
+  was counted from a "begin" long before. Fixed; the number in 3.1.46 logs means nothing.
+- Everything in 3.1.46 is included.
+
+## 3.1.46 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+3.1.45 on a panel, on three servers. NashMesh, the busy one: 7 to 22 frames a second (4 to 6 on 3.1.43), no
+redraw longer than half a second (there were up to nine in half a minute), packets handled in 0.2 to 1.2
+seconds of every 30 (4 to 16). Chicagoland and Michigan: no redraw over 0.2 seconds with traffic flowing.
+Michigan's live feed works.
+- **The traffic panel is only drawn again where something changed.** Every label, colour and row was set again
+  four times a second with traffic and once a second without (for the "3s", "4s" ages), and each setting
+  makes the graphics library draw the thing again: the whole panel at least once a second, 1.2 to 2.9 seconds
+  of every 30, and a small hitch every second on a quiet map.
+- Log wording: "so far 200 of 100" is gone (some servers give the size of the page as "total"), and the lines
+  about the node list while the feed is already up no longer say "background refresh" during the first load.
+- Still the largest costs on a busy map, for a later version: blending the route lines (2 to 7 seconds of every
+  30 on NashMesh) and copying the map picture into each strip (1.2 to 3).
+- Everything in 3.1.45 is included.
+
+## 3.1.45 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+The `[draw]` line of 3.1.44 on NashMesh: handling packets fell from 4 to 16 seconds of every 30 to under 1
+second (the hop lookup). The screen got 8 to 19 frames a second, was 4 to 6. But the routes still took 3 to 12
+seconds, although their lines were now cheap, and the traffic panel 2 to 2.5.
+- **A route's place on the screen is worked out once, not for every strip of every frame.** Turning a
+  latitude into a place on the map needs double-precision arithmetic, which this processor does in software,
+  and it was done for every point of every route about 1,700 times in half a minute. Each point's place on
+  the world map is now worked out when the route is made, and its place on the screen once for each view.
+  (That this is where the time went is worked out from the numbers, not measured on its own: the next log
+  will show.)
+- **The dot at a route's head and the rings where it starts and ends are drawn by MESHtop too,** like the
+  lines since 3.1.44. Nothing of a route is handed to the graphics library any more.
+- **Routes are not drawn under the traffic panel.** The panel lets hardly anything through, and every route
+  that passed under it made the whole panel be drawn again.
+- **The live feed gets time to connect while a long node list loads.** In the 3.1.44 log it was still not
+  connected when NashMesh's list was done, two minutes in, and "CoreScope unreachable" came up at start-up.
+- The `[draw]` line now says which tab was showing. With another tab than the map showing, drawing took 16
+  seconds of every 30 in that log, and the line could not say which tab that was.
+- Seen in that log and not explained: internal memory down to 1,775 bytes at one point, with nothing failing,
+  around the time the settings page was used.
+- Everything in 3.1.44 is included.
+
 ## 3.1.44 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
 The `[draw]` line of 3.1.43 on NashMesh, with traffic flowing, for each half minute: 4 to 16 seconds went into
 handling packets from the live feed, 4 to 9 seconds into drawing the routes (with never more than 9 on the map
