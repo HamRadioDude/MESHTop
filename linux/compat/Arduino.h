@@ -50,12 +50,10 @@ struct SerialPort {
 };
 extern SerialPort Serial;
 
-// ---- ESP.restart(): leave, and let systemd start us again
+// ---- ESP.restart(): leave, and let systemd start us again (main_linux.cpp: lx::quit(), which closes the
+// radio link first)
 struct EspClass {
-  [[noreturn]] void restart() {
-    fflush(stdout);
-    std::_Exit(3);
-  }
+  [[noreturn]] void restart();
 };
 extern EspClass ESP;
 

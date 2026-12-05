@@ -9,6 +9,8 @@
 // network. This file never includes the radio, only GETs, and never sends on the live feed (it answers
 // the server's pings, which the WebSocket protocol requires). Every CoreScope request goes through
 // getJson() or startWs(), and both stop first when CoreScope is off (radio only).
+#include "core/tilemem.h"
+#include "core/server.h"
 #include "device/net.h"
 
 #include <ArduinoJson.h>
@@ -64,7 +66,8 @@ static store::DeviceCfg cfgCopy() {
 }
 
 static void setStatus(st::ConnState s, const std::string &m) {
-  connState = s;
+  static const char *names[] = {"CONNECTING", "LIVE", "OFFLINE", "DEMO"};
+  if (connState.exchange(s) != s) Serial.printf("[net] status %s: %s\n", names[s], m.c_str());
   std::lock_guard<std::mutex> g(msgMtx);
   msg = m;
 }
@@ -209,10 +212,13 @@ void request(Req *r) {
   if (!q.push(r)) delete r;
 }
 void dropTiles() { tileGen++; }
-// The panel keeps these two flags for its card worker (3.1.38). Here the network thread reads the CARTO key
-// from its own copy of the settings, which RQ_CONFIG brings. CARTO for the day map (3.1.40) isn't done on
-// Linux yet: the day map stays OpenStreetMap.
-void cartoKeySet(bool, bool) {}
+// A CARTO key is set, and CARTO's light map is wanted by day too. main.cpp says so here when the settings
+// change, before the map asks for tiles again; start() and RQ_CONFIG set them from the settings as well.
+static std::atomic<bool> hasCarto{false}, cartoDay{false};
+void cartoKeySet(bool has, bool day) {
+  hasCarto = has;
+  cartoDay = day;
+}
 // The ESP32-P4 panels' separate Wi-Fi/Bluetooth chip: there's none here, so never a note.
 std::string chipNote() { return ""; }
 uint32_t currentTileGen() { return tileGen; }
@@ -247,7 +253,7 @@ static int httpGet(CURL *c, const std::string &url, std::string &body, int timeo
   curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
   if (hdr) curl_slist_free_all(hdr);
   if (rc != CURLE_OK) {
-    // log the address but never a CARTO API key (dark tiles carry it as ...?key=)
+    // log the address but never a CARTO API key (CARTO tiles carry it as ...?key=)
     std::string shown = url.substr(0, url.find("key="));
     Serial.printf("[http] %s%s: %s\n", shown.c_str(), shown.size() < url.size() ? "key=..." : "", curl_easy_strerror(rc));
     return -(int)rc;
@@ -321,8 +327,7 @@ static std::string urlEnc(const std::string &s) {
 static bool coreScopeOff() { return cfgCopy().s.radioOnly(); }
 
 static std::string base() {
-  std::string s = cfgCopy().s.server;
-  while (!s.empty() && s.back() == '/') s.pop_back();
+  std::string s = st::cleanServer(cfgCopy().s.server);  // settings saved before 3.1.41 may hold a pasted page address
   if (s.rfind("http", 0) != 0) s = "https://" + s;
   return s;
 }
@@ -612,7 +617,7 @@ static bool frames() {
 }  // namespace wsc
 
 static std::string serverShort() {
-  std::string s = cfgCopy().s.server;
+  std::string s = st::cleanServer(cfgCopy().s.server);
   size_t at = s.find("//");
   return at == std::string::npos ? s : s.substr(at + 2);
 }
@@ -663,8 +668,21 @@ static void wsPump() {
 }
 
 // ================================================================ CoreScope REST (from device/net.cpp)
+// While the live feed is up, the hourly refresh of the node list must not touch the status: the feed is
+// what the status reports, and the old list stays in use until the new one arrives. Only the first
+// load (and a reload after a new server) shows its progress and its errors.
+#ifndef MESHTOP_DIR_REFRESH_MS
+#define MESHTOP_DIR_REFRESH_MS (60 * 60000u)  // the node list refresh (a test build may shorten it)
+#endif
+static bool dirQuiet = false;
+static void dirStatus(st::ConnState s, const std::string &m) {
+  if (dirQuiet) Serial.printf("[corescope] node list refresh: %s\n", m.c_str());
+  else setStatus(s, m);
+}
+// Nodes asked for per page. The panel asks for 100 (its memory); here 500 makes fewer, larger requests.
+static constexpr int NODE_PAGE_LINUX = 500;
 static bool loadDirectory() {
-  setStatus(st::CONN_WAIT, "Loading observers...");
+  dirStatus(st::CONN_WAIT, "Loading observers...");
   {
     JsonDocument f, doc;
     JsonObject o = f["observers"][0].to<JsonObject>();
@@ -673,7 +691,7 @@ static bool loadDirectory() {
     if (code != 200) {
       std::string why = code == 404 ? "server says not found - check the address" : code > 0 ? "server error " + std::to_string(code)
                         : code == -2 ? "reply couldn't be read" : std::string("no connection (") + curl_easy_strerror((CURLcode)-code) + ")";
-      setStatus(st::CONN_ERR, "Server: " + why);
+      dirStatus(st::CONN_ERR, "Server: " + why);
       return false;
     }
     Event *e = new Event();
@@ -702,12 +720,12 @@ static bool loadDirectory() {
   f["total"] = true;
   int total = 0;
   for (int offset = 0, page = 0; page < 40; page++) {
-    setStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
+    if (!dirQuiet) setStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
     JsonDocument doc;
-    int code = getJsonRetry(base() + "/api/nodes?limit=500&offset=" + std::to_string(offset), doc, &f, 25000);
+    int code = getJsonRetry(base() + "/api/nodes?limit=" + std::to_string(NODE_PAGE_LINUX) + "&offset=" + std::to_string(offset), doc, &f, 25000);
     if (code != 200) {
       if (total == 0) {
-        setStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
+        dirStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
         return false;
       }
       break;
@@ -722,10 +740,34 @@ static bool loadDirectory() {
     total += got;
     post(e);
     offset += got;
-    bool more = (doc["has_more"] | false) || (doc["hasMore"] | false);
-    Serial.printf("[nodes] page %d: %d nodes (total %d, more=%d)\n", page, got, total, more);
+    // A server without "has_more" (NashMesh gives the size of the whole list as "total") was read only as far
+    // as its first page until 3.1.40. st::morePages is the panel's rule.
+    st::PageSeen seen;
+    seen.hasMoreKnown = doc["has_more"].is<bool>() || doc["hasMore"].is<bool>();
+    seen.hasMore = (doc["has_more"] | false) || (doc["hasMore"] | false);
+    seen.serverTotal = doc["total"].is<int>() ? (doc["total"] | -1) : -1;
+    seen.got = got;
+    seen.loaded = total;
+    seen.pageSize = NODE_PAGE_LINUX;
+    bool more = st::morePages(seen);
+    // We ask for 500 where the panel asks for 100. A server that says neither "has_more" nor "total" and gives
+    // fewer than that per page can't be told from one at its last page, so then read on until a page is empty.
+    if (!seen.hasMoreKnown && seen.serverTotal < 0) more = got > 0;
+    char ofN[24] = "";
+    if (seen.serverTotal > total || (!more && seen.serverTotal == total)) snprintf(ofN, sizeof ofN, " of %d", seen.serverTotal);
+    Serial.printf("[nodes] page %d: %d nodes (so far %d%s, more=%d%s)\n", page, got, total, ofN, more,
+                  seen.hasMoreKnown ? "" : ", worked out: the server doesn't say");
     if (!more || got == 0) break;
-    wsPump();
+    // A long list on a slow server takes minutes: start the live feed after the first page, as the panel does
+    // since 3.1.41. Once it is connected the status says LIVE and the rest of the list loads quietly.
+    // One try at connecting during the load (it can take seconds); after that the feed is only read here.
+    if (page == 0 && !wsc::started) {
+      startWs();
+      wsPump();
+    } else if (wsc::open) {
+      wsPump();
+    }
+    if (wsc::open) dirQuiet = true;
   }
   Event *e = new Event();
   e->type = EV_DIR_DONE;
@@ -841,6 +883,9 @@ static void doHistory(const std::string &name, const std::string &hash) {
 }
 
 static std::map<std::string, std::pair<Health, uint32_t>> healthCache;
+// Nodes this server said it doesn't know (404): not asked for again until the server changes or an hour has
+// passed (the panel's rule since 3.1.41; My Nodes asks for all of them each time the list changes).
+static std::map<std::string, uint32_t> healthUnknown;
 static void doHealth(const std::vector<std::string> &keys) {
   Event *e = new Event();
   e->type = EV_HEALTH;
@@ -858,7 +903,21 @@ static void doHealth(const std::vector<std::string> &keys) {
     JsonDocument doc;
     Health h;
     h.key = k;
-    if (getJson(base() + "/api/nodes/" + urlEnc(k) + "/health", doc, &f, 10000) == 200) {
+    auto unknown = healthUnknown.find(k);
+    if (unknown != healthUnknown.end()) {
+      if (millis() - unknown->second < 3600000) {
+        e->health.push_back(h);
+        continue;
+      }
+      healthUnknown.erase(unknown);
+    }
+    int code = getJson(base() + "/api/nodes/" + urlEnc(k) + "/health", doc, &f, 10000);
+    if (code == 404) {
+      if (healthUnknown.size() > 60) healthUnknown.clear();
+      healthUnknown[k] = millis();
+      Serial.printf("[health] this server doesn't know node %.8s...: not asking again for an hour\n", k.c_str());
+    }
+    if (code == 200) {
       h.name = str(doc["node"]["name"]);
       h.role = str(doc["node"]["role"]);
       h.last = std::max(parseTime(doc["stats"]["lastHeard"]), parseTime(doc["node"]["last_seen"]));
@@ -1114,19 +1173,32 @@ static bool sdTile(int z, int x, int y, std::vector<uint8_t> &out, const char *&
   if (hasOldCache && cardRead(tilePath("osm", z, x, y), out)) return (from = "old cache", true);
   return false;
 }
-static bool cardTile(const Req &r, std::vector<uint8_t> &png, const char *&from, bool &invert, bool carto) {
-  bool dark = r.style == "dark";
-  if (dark && carto && cardRead(tilePath("carto", r.z, r.x, r.y), png)) {
-    from = "disk (CARTO)";
+// Does this map style come from CARTO when a key is set? The night map always, the day map if asked for.
+static bool cartoStyle(const std::string &style) { return style == "dark" || (style == "light" && cartoDay); }
+static const char *cartoDir(const std::string &style) { return style == "dark" ? "carto" : "cartolight"; }
+static const char *const FROM_CARTO = "disk (CARTO)";
+// A tile from the data folder for this request (the panel's rules, core/tilemem.h): with a CARTO key, CARTO's
+// own tile if it was saved earlier; otherwise the folder's other maps, which the map then shows as a stand-in
+// and asks CARTO's tile for later ("upgrade"). An upgrade takes CARTO's own tile only. invert: a normal light
+// map that must be darkened for night.
+static bool cardTile(const Req &r, std::vector<uint8_t> &png, const char *&from, bool &invert) {
+  st::TileAsk ask = {cartoStyle(r.style), hasCarto.load(), r.upgrade};
+  if (st::tileWantsCarto(ask) && cardRead(tilePath(cartoDir(r.style), r.z, r.x, r.y), png)) {
+    from = FROM_CARTO;
     invert = false;
     return true;
   }
-  invert = dark;
+  png.clear();
+  if (!st::tileCardOthers(ask)) return false;
+  invert = r.style == "dark";
   return sdTile(r.z, r.x, r.y, png, from);
 }
-static void finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, const char *from, bool invert, bool carto) {
+static void finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, const char *from, bool invert, bool carto,
+                       bool standIn = false) {
   Event *e = new Event();
   e->type = EV_TILE;
+  e->standIn = standIn;
+  e->upgrade = r.upgrade;
   e->z = r.z;
   e->x = r.x;
   e->y = r.y;
@@ -1139,7 +1211,7 @@ static void finishTile(const Req &r, std::vector<uint8_t> &png, bool fromSd, con
   bool keep = e->ok && !fromSd;
   post(e);  // on screen first; saving can wait a moment
   if (keep) {
-    if (carto) cardWrite(tilePath("carto", r.z, r.x, r.y), png);
+    if (carto) cardWrite(tilePath(cartoDir(r.style), r.z, r.x, r.y), png);
     else {
       char p[64];
       snprintf(p, sizeof p, "/maps/osm/%d/%d/%d.png", r.z, r.x, r.y);
@@ -1161,17 +1233,36 @@ static void tileThread() {
       delete r;
       continue;
     }
+    // CARTO or not is decided from the same flags as the card worker and the map (main.cpp sets them at once);
+    // only the key's text comes from the settings, which the network thread takes in a moment later. Until it
+    // has, the tile isn't downloaded from the wrong map: it is missed for now and asked for again.
     store::DeviceCfg cf = cfgCopy();
-    bool carto = r->style == "dark" && !cf.cartoKey.empty();
+    bool wantCarto = cartoStyle(r->style) && hasCarto;
+    bool carto = wantCarto && !cf.cartoKey.empty();
     std::vector<uint8_t> png;
-    const char *from = online ? "net" : "nowhere (offline)";
-    if (online) {
+    const char *from = wantCarto && !carto ? "nowhere (CARTO key not read yet)" : online ? "net" : "nowhere (offline)";
+    if (online && wantCarto == carto) {
       char b[220];
-      if (carto) snprintf(b, sizeof b, "https://basemaps.cartocdn.com/rastertiles/dark_all/%d/%d/%d.png?key=%s", r->z, r->x, r->y, cf.cartoKey.c_str());
+      if (carto)
+        snprintf(b, sizeof b, "https://basemaps.cartocdn.com/rastertiles/%s/%d/%d/%d.png?key=%s", r->style == "dark" ? "dark_all" : "light_all",
+                 r->z, r->x, r->y, cf.cartoKey.c_str());
       else snprintf(b, sizeof b, "https://tile.openstreetmap.org/%d/%d/%d.png", r->z, r->x, r->y);
       std::string body;
       if (httpGet(c, b, body, 10000) == 200)  // the same handle every time, so the connection is reused
         png.assign(body.begin(), body.end());
+    }
+    // CARTO's tile for a square that shows a stand-in couldn't be had: say nothing. The map keeps the stand-in
+    // and asks again later.
+    if (r->gen != tileGen) {  // the view or the map changed while this downloaded
+      delete r;
+      continue;
+    }
+    st::TileAsk ask = {cartoStyle(r->style), wantCarto, r->upgrade};
+    if (png.empty() && !st::tileReportMiss(ask)) {
+      Serial.printf("[tile] %s %d/%d/%d: CARTO's tile not fetched this time (%s); the map keeps its stand-in\n", r->style.c_str(), r->z,
+                    r->x, r->y, from);
+      delete r;
+      continue;
     }
     finishTile(*r, png, false, from, r->style == "dark" && !carto, carto);
     delete r;
@@ -1209,8 +1300,9 @@ static void cardThread() {
     std::vector<uint8_t> png;
     const char *from = "disk";
     bool invert = false;
-    if (cardTile(*r, png, from, invert, !cfgCopy().cartoKey.empty())) {
-      finishTile(*r, png, true, from, invert, false);
+    if (cardTile(*r, png, from, invert)) {
+      st::TileAsk ask = {cartoStyle(r->style), hasCarto.load(), r->upgrade};
+      finishTile(*r, png, true, from, invert, false, st::tileStandIn(ask, from == FROM_CARTO));
       delete r;
     } else {
       r->sdTried = true;
@@ -1229,6 +1321,7 @@ static void cardThread() {
 static void netThread() {
   bool needCenter = true, needDir = true;
   uint32_t lastDir = 0, dirRetryAt = 0, lastAddr = 0;
+  int dirFails = 0;
   for (;;) {
     if (millis() - lastAddr > 5000 || !lastAddr) {
       lastAddr = millis();
@@ -1261,10 +1354,15 @@ static void netThread() {
           std::lock_guard<std::mutex> g(cfgMtx);
           cfg = r->cfg;
         }
+        cartoKeySet(!r->cfg.cartoKey.empty(), r->cfg.cartoDay);
         if (areaChanged) needCenter = true;
         if (serverChanged) {
           needDir = true;
+          dirFails = 0;
+          dirRetryAt = 0;
           wsDisconnect();
+          healthCache.clear();  // answers and "don't know" belong to the old server
+          healthUnknown.clear();
         }
         delete r;
         continue;
@@ -1303,18 +1401,29 @@ static void netThread() {
       if (wsc::started) wsDisconnect();
       setStatus(st::CONN_LIVE, "Radio only: CoreScope is off");
     } else if (clockOk) {
-      // The node directory: loaded at start, then refreshed hourly. A failed load or refresh waits
-      // 30 s before the next try (each try is several requests, and the live feed waits meanwhile).
+      // The node directory: loaded at start, then refreshed hourly. Failures back off rather than ask a
+      // struggling server again at once (each try is several requests, and the live feed waits
+      // meanwhile): 30 s, 1, 2, 4, then every 5 min for the first load; 5, 10, 20, then every 30 min
+      // for a refresh, which keeps the old list. With the feed up a refresh leaves the status alone.
       uint32_t now = millis();
-      bool due = needDir || (lastDir && now - lastDir > 60 * 60000);
+      bool due = needDir || (lastDir && now - lastDir > MESHTOP_DIR_REFRESH_MS);
       if (due && (int32_t)(now - dirRetryAt) >= 0) {
-        if (loadDirectory()) {
+        dirQuiet = !needDir && wsc::open;
+        bool ok = loadDirectory();
+        dirQuiet = false;
+        if (ok) {
           needDir = false;
+          dirFails = 0;
           lastDir = millis();
           if (!wsc::started) startWs();
+          else if (!wsc::open) setStatus(st::CONN_WAIT, "Connecting to live feed...");  // not "Loading nodes..."
         } else {
-          dirRetryAt = millis() + 30000;
+          int n = std::min(dirFails++, 4);
+          uint32_t wait = needDir ? std::min<uint32_t>(30000u << n, 300000u) : std::min<uint32_t>(300000u << n, 1800000u);
+          dirRetryAt = millis() + wait;
+          Serial.printf("[corescope] node list: try again in %u s\n", (unsigned)(wait / 1000));
         }
+        if (wsc::open) setStatus(st::CONN_LIVE, "Live from " + serverShort());  // the feed is what the status reports
       }
       wsPump();
     }
@@ -1328,6 +1437,7 @@ void start(const store::DeviceCfg &c) {
     std::lock_guard<std::mutex> g(cfgMtx);
     cfg = c;
   }
+  cartoKeySet(!c.cartoKey.empty(), c.cartoDay);
   curl_global_init(CURL_GLOBAL_DEFAULT);
   srand((unsigned)time(nullptr) ^ (unsigned)getpid());  // for WebSocket keys/masks only (not secrets)
   cardBegin();
