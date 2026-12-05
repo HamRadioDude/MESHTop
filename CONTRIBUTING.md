@@ -3,12 +3,22 @@
 MESHtop is a community project. Ideas, bug reports and improvements are all welcome.
 
 ## Reporting a bug
-Open an issue and include:
+**First, update to the latest release.** Much of what gets reported is already fixed, and updating keeps your
+settings. Your version is on the STATUS screen; the latest is on the
+[releases page](https://github.com/HamRadioDude/MESHTop/releases/latest).
+
+If it still happens on the latest release, open an issue, **one problem per issue**, and include:
 - the MESHtop version (on the STATUS screen, or the first lines of the serial log),
 - the board's hardware version (V1.3, V1.4 or V1.5, on the label),
 - what you did, what you expected, and what happened,
-- the serial log if you can (USB-C, 115200 baud). **Remove your Wi-Fi name, location and anything else
+- the log: from the settings page under LOG (3.1.49 and later, with a memory card in the panel), or the serial
+  log (USB-C, 115200 baud). **Remove your Wi-Fi name, location and anything else
   private before posting it.**
+
+## Asking for a feature or another device
+Open an issue for it, one idea per issue, and say what you would use it for. Requests in YouTube comments only
+reach one person; an issue here can be seen, discussed and picked up by anyone who is able to help. If you can
+build it yourself, even better: see below.
 
 ## Sending a change
 1. Fork the repository and make a branch.

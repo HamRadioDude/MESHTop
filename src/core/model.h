@@ -142,6 +142,7 @@ struct Settings {
   bool nameEmoji = true;         // show the emoji in node, contact and channel names (off: names are shown without them)
   bool phoneMode = false;        // leave messages in the radio's inbox for the phone app
   bool alertSound = true;
+  bool logToSd = true;  // keep the log on the SD card too (the settings page hands it out)
   bool demo = false;
   std::string mutedChannels;  // comma list of channel names that never alert (CoreScope chatter and your radio alike)
   // Chats that are not written to the SD card (v3.1.30): comma list of "c:<channel name>" and "d:<first 12

@@ -42,6 +42,7 @@ SET_LOOP_TASK_STACK_SIZE(14 * 1024);
 #include "device/limits.h"
 #include "device/store.h"
 #include "ui/ui.h"
+#include "device/serial_log.h"  // last: Serial is the tee that also keeps the log for the SD card
 
 #ifndef SCOPETHING_VERSION
 #define SCOPETHING_VERSION "2.1.2"
@@ -379,9 +380,11 @@ static void resolveRepeater() {
   }
 }
 
+static uint32_t dataGen = 0;  // goes up when the server, area, radius or data source changes (net::wantDataGen)
 static void sendConfig() {
   net::Req *r = new net::Req();
   r->type = net::RQ_CONFIG;
+  r->dataGen = dataGen;
   r->cfg = dcfg;
   net::request(r);
 }
@@ -411,6 +414,11 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
   bool areaChanged = c.s.area != model.cfg.area;
   bool serverChanged = !first && c.s.server != model.cfg.server;
   bool namesChanged = !first && c.s.nameEmoji != model.cfg.nameEmoji;
+  if (!first && (areaChanged || serverChanged || c.s.radiusMi != model.cfg.radiusMi || c.s.demo != wasDemo || c.s.radioOnly() != wasRadioOnly ||
+                 c.s.useCoreScope != model.cfg.useCoreScope)) {
+    dataGen++;  // before anything is emptied below: what is still on its way for the old settings is left out (handle())
+    net::wantDataGen(dataGen);
+  }
   bool cartoChanged = !first && (c.cartoKey != dcfg.cartoKey || c.cartoDay != dcfg.cartoDay);
   dcfg = c;
   model.cfg = c.s;
@@ -465,6 +473,7 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
     if (namesChanged) ui::namesChanged();
     ui::configChanged();
   }
+  logfile::wanted(c.s.logToSd);
   bleradio::configure(c.s.radioOn, c.s.radioPin, c.s.radioName);
   radio.leaveForPhone = c.s.phoneMode;
   if (!c.s.radioOn) radio.setState(st::R_OFF, "Radio off");
@@ -609,6 +618,22 @@ static void restoreChats(const std::string &data) {
 // ---------------------------------------------------------------- network events -> model / UI
 static void handle(net::Event *e) {
   using namespace net;
+  switch (e->type) {  // fetched for a server, area or radius that has been changed since: leave it out (3.1.50)
+    case EV_PACKET:
+    case EV_NODES:
+    case EV_OBSERVERS:
+    case EV_DIR_DONE:
+    case EV_CENTER:
+    case EV_CHANNELS:
+    case EV_HISTORY:
+      if (e->dataGen != dataGen) {
+        delete e;
+        return;
+      }
+      break;
+    default:
+      break;
+  }
   switch (e->type) {
     case EV_FILE:
       if (e->ok && e->text == chatFile()) restoreChats(e->blob);
@@ -872,6 +897,23 @@ void setup() {
 #else
   Serial.println("\nMESHtop v" SCOPETHING_VERSION " for CrowPanel 7\"");
 #endif
+  {  // why the panel started: the first thing to look for in a log file after "it restarted by itself"
+    const char *why = "unknown";
+    switch (esp_reset_reason()) {
+      case ESP_RST_POWERON: why = "power on"; break;
+      case ESP_RST_SW: why = "restart asked for (update, Wi-Fi reset)"; break;
+      case ESP_RST_PANIC: why = "crash"; break;
+      case ESP_RST_INT_WDT:
+      case ESP_RST_TASK_WDT:
+      case ESP_RST_WDT: why = "watchdog (something hung)"; break;
+      case ESP_RST_BROWNOUT: why = "power dipped too low (brownout)"; break;
+      case ESP_RST_DEEPSLEEP: why = "woke from sleep"; break;
+      case ESP_RST_EXT: why = "reset button"; break;
+      case ESP_RST_USB: why = "USB"; break;
+      default: break;
+    }
+    Serial.printf("[boot] started because: %s\n", why);
+  }
   if (!board::begin()) Serial.println("[main] display init failed");
 
   // Hold a finger on the screen during power-up for ~4 s to forget Wi-Fi
@@ -889,6 +931,7 @@ void setup() {
   }
 
   store::load(dcfg, lists);
+  logfile::wanted(dcfg.s.logToSd);  // off: what was kept since power-on is dropped
   if (dcfg.s.webPin < 100000 || dcfg.s.webPin > 999999) {  // first start: make the Messages page PIN
     dcfg.s.webPin = 100000 + (int)(esp_random() % 900000);
     store::saveCfg(dcfg);

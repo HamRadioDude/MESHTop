@@ -36,6 +36,7 @@
 #include "web.h"
 #include "limits.h"
 #include "core/tiles.h"
+#include "device/serial_log.h"  // last: Serial is the tee that also keeps the log for the SD card
 
 extern const uint8_t ca_bundle_start[] asm("_binary_data_x509_crt_bundle_start");
 extern const uint8_t ca_bundle_end[] asm("_binary_data_x509_crt_bundle_end");
@@ -244,6 +245,55 @@ static void sdAppend(const std::string &path, const std::string &line) {
   if (!f) return;
   f.write((const uint8_t *)line.data(), line.size());
   f.close();
+}
+
+// ---- the log file (3.1.49). Written by the card task only; read by the settings page (FatFs has its own lock).
+static const char *LOG_CUR = "/scopething/logs/meshtop-log.txt", *LOG_OLD = "/scopething/logs/meshtop-log-previous.txt";
+static long logSize = -1;  // of the file being written; -1: not looked at yet
+static void logFlush() {
+  const char *d = nullptr;
+  size_t n = 0, lost = 0;
+  bool some = logfile::take(d, n, lost);
+  if (some && sdOk && !(sdFreeBytes && sdFreeBytes < lim::LOG_MIN_FREE)) {
+    if (logSize < 0) {
+      if (!SDFS.exists("/scopething")) SDFS.mkdir("/scopething");
+      if (!SDFS.exists("/scopething/logs")) SDFS.mkdir("/scopething/logs");
+      File f = SDFS.open(LOG_CUR, FILE_READ);
+      logSize = f ? (long)f.size() : 0;
+      if (f) f.close();
+    }
+    if ((size_t)logSize + n > lim::LOG_FILE_MAX) {  // this file is full: it becomes "the one before", and a new one starts
+      if (SDFS.exists(LOG_OLD)) SDFS.remove(LOG_OLD);
+      SDFS.rename(LOG_CUR, LOG_OLD);
+      logSize = 0;
+    }
+    File f = SDFS.open(LOG_CUR, FILE_APPEND);
+    if (f) {
+      size_t w = n ? f.write((const uint8_t *)d, n) : 0;
+      if (lost) w += f.printf("%s(%u bytes of the log were not kept here: the card was busy)\n", n && d[n - 1] != '\n' ? "\n" : "", (unsigned)lost);
+      f.close();
+      logSize += (long)w;
+      sdFreeBytes = sdFreeBytes > w ? sdFreeBytes - w : 0;
+    }
+  }
+  logfile::flushed();
+}
+void *logOpen(bool previous, size_t &size) {
+  size = 0;
+  if (!sdOk) return nullptr;
+  File *f = new File(SDFS.open(previous ? LOG_OLD : LOG_CUR, FILE_READ));
+  if (!*f) {
+    delete f;
+    return nullptr;
+  }
+  size = f->size();
+  return f;
+}
+size_t logRead(void *h, uint8_t *dst, size_t max) { return h ? ((File *)h)->read(dst, max) : 0; }
+void logClose(void *h) {
+  if (!h) return;
+  ((File *)h)->close();
+  delete (File *)h;
 }
 
 // Delete saved chats (v3.1.30). key "": every file in the folder goes. Otherwise each file is rewritten without
@@ -628,7 +678,12 @@ void cardTask(void *) {
   while (!sdChecked) vTaskDelay(pdMS_TO_TICKS(50));
   for (;;) {
     Req *r;
-    if (xQueueReceive(sdQ, &r, portMAX_DELAY) != pdTRUE) continue;
+    // Wakes once a second with nothing to do, to write the log to the card when it is time (3.1.49)
+    if (xQueueReceive(sdQ, &r, pdMS_TO_TICKS(1000)) != pdTRUE) {
+      if (logfile::due(millis())) logFlush();
+      continue;
+    }
+    if (logfile::due(millis())) logFlush();
     if (r->type == RQ_APPEND) {
       sdAppend(r->a, r->b);
       delete r;

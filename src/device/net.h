@@ -66,6 +66,7 @@ struct Event {
   bool ok = false;
   int z = 0, x = 0, y = 0;
   uint32_t gen = 0;
+  uint32_t dataGen = 0;  // which settings (server, area, radius, data source) this was fetched under: see wantDataGen
   std::string style;
   uint16_t *pix = nullptr;  // EV_TILE: 256x256 RGB565 (heap, owned by the receiver)
   bool standIn = false;     // EV_TILE: another map's tile where CARTO's is wanted (core/tilemem.h)
@@ -88,6 +89,7 @@ struct Req {
   std::vector<std::string> keys;
   int z = 0, x = 0, y = 0;
   uint32_t gen = 0;
+  uint32_t dataGen = 0;  // RQ_CONFIG: the number these settings were given (see wantDataGen)
   std::string style;
   bool sdTried = false;  // the card worker already looked for this tile: download it, don't look again
   bool upgrade = false;  // the map shows a stand-in for this tile: fetch CARTO's own, and say nothing if that fails (core/tilemem.h)
@@ -97,6 +99,12 @@ struct Req {
 void start(const store::DeviceCfg &cfg);
 bool poll(Event *&e);  // UI thread
 void request(Req *r);  // UI thread
+// UI thread, the moment the server, area, radius or data source is changed (3.1.50): everything the network
+// task is still fetching under the settings before is out of date. It stops a node list it is in the middle
+// of, and what it posts is numbered, so the UI can leave out what was fetched for the old settings. Until
+// 3.1.49 a node list in progress was finished first, and its last pages landed in the list the UI had
+// already emptied for the new server: nodes of the old server on the map, and too few of the new one.
+void wantDataGen(uint32_t g);
 void post(Event *e);   // network task
 // ESP32-P4 panels: the Wi-Fi/Bluetooth chip (ESP32-C6) and its firmware. "" when nothing needs doing.
 std::string chipNote();
@@ -111,6 +119,11 @@ uint32_t currentTileGen();
 // SD card helpers for the settings web page (network task)
 std::vector<std::string> sdListFiles(const std::string &dir);
 bool sdReadTail(const std::string &path, size_t maxBytes, std::string &out);
+// The log file on the card (3.1.49), for the settings page. previous = the file before the one being written.
+bool sdReady();
+void *logOpen(bool previous, size_t &size);  // nullptr: there is none
+size_t logRead(void *h, uint8_t *dst, size_t max);
+void logClose(void *h);
 void resetWifi();      // network task only (web page)
 
 st::ConnState conn();

@@ -16,6 +16,7 @@
 #include <esp_lcd_panel_ops.h>
 #include <esp_ldo_regulator.h>
 #include <lvgl.h>
+#include "device/serial_log.h"  // last: Serial is the tee that also keeps the log for the SD card
 
 namespace board {
 

@@ -16,7 +16,8 @@ Jump to: [Getting it running](#getting-it-running) · [Updating](#updating) · [
 Two, and only these two:
 - **Elecrow CrowPanel Advance 7"** (ESP32-S3, 800 x 480), hardware V1.3, V1.4 or V1.5. The version is on the
   board's label. This is the main one, and what the guide describes.
-- **Elecrow CrowPanel Advanced 7" with ESP32-P4** (1024 x 600, also the 9" and 10.1"). Early test builds only.
+- **Elecrow CrowPanel Advanced 7" with ESP32-P4** (1024 x 600, also the 9" and 10.1"). Supported from 4.0.0. It has had
+  far less testing than the S3 panel, on one 7" panel so far: reports from other sizes are welcome.
 
 ### Does it work with Meshtastic?
 No. MESHtop is for [MeshCore](https://meshcore.io). MeshCore and Meshtastic are two different mesh systems that
@@ -186,7 +187,13 @@ The panel is an LCD, which does not burn in the way an OLED screen does.
 ## ESP32-P4 panels
 
 ### Does the radio work on the P4?
-Not yet. Bluetooth to the radio isn't working on the P4 panels. The map, CoreScope traffic and channels do.
+Yes, from 4.0.0. Bluetooth on these panels goes through a second chip (an ESP32-C6), and some panels come with
+firmware on it that is too old. If the STATUS tab shows a note about the Wi-Fi chip, press **Update the Wi-Fi
+chip** there and keep the power on until the panel restarts. If there is no note, nothing needs doing.
+
+### What kind of SD card does the P4 need?
+FAT32. An exFAT card is not seen on these panels, so cards over 32 GB usually need formatting as FAT32 first.
+The card holds map tiles, your saved chats and the log.
 
 ### There are two P4 files. Which one?
 They are for different chip revisions: `chip-before-rev3` and `chip-rev3-or-later`. The flasher prints the
@@ -196,7 +203,12 @@ fixes it.
 ## Problems and requests
 
 ### How do I report a problem?
-Open an issue on the **Issues** tab, **one problem per issue**, and say:
+**First, make sure you are on the latest release.** Much of what gets reported is already fixed, and updating
+keeps your settings. Your version is on the STATUS tab; the latest is on the
+[releases page](https://github.com/HamRadioDude/MESHTop/releases/latest).
+
+If it still happens on the latest release, open an issue on the **Issues** tab, **one problem per issue**, and
+say:
 - your MESHtop version (STATUS tab)
 - your panel and its hardware version (on the board's label)
 - what you did, what you expected and what happened
@@ -206,8 +218,10 @@ Open an issue on the **Issues** tab, **one problem per issue**, and say:
 lookup line above it (they give your location), lines with an IP address, and `wifi:` lines with MAC addresses.
 
 ### How do I get a log?
-Plug the panel into a computer by USB-C and open a serial monitor at 115200 baud. The
-[guide](GUIDE.md#getting-a-log-for-bug-reports) has the steps.
+With a microSD card in the panel (3.1.49 and later): open the settings page, scroll to **LOG** and click
+**Download the log**. No cable needed. Without a card, or on an older version: plug the panel into a computer
+by USB-C and open a serial monitor at 115200 baud. The [guide](GUIDE.md#getting-a-log-for-bug-reports) has the
+steps for both.
 
 ### Lines in the log that look worse than they are
 - `wifi:CCMP replay detected`: your router sent the same packet twice. Harmless unless Wi-Fi also keeps dropping.

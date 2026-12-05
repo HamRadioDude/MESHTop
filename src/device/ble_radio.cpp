@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <mutex>
+#include "device/serial_log.h"  // last: Serial is the tee that also keeps the log for the SD card
 
 namespace bleradio {
 

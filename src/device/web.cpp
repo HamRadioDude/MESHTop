@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <map>
 #include <time.h>
+#include "device/serial_log.h"  // last: Serial is the tee that also keeps the log for the SD card
 
 #ifndef SCOPETHING_VERSION
 #define SCOPETHING_VERSION "2.1.2"
@@ -280,6 +281,13 @@ static void handleRoot() {
                {"CET-1CEST,M3.5.0,M10.5.0/3", "Central Europe"},
                {"AEST-10AEDT,M10.1.0,M4.1.0/3", "Australia East"},
                {"UTC0", "UTC"}});
+  h += "<h2>LOG</h2>";
+  h += check("logsd", "Keep a log on the SD card", s.logToSd);
+  h += "<p class=h>What the panel is doing, written to the memory card as it runs, in two files of about 1 MB (some hours each). "
+       "Attach it when you report a problem: no USB cable needed.";
+  if (!net::sdReady()) h += " <b>No memory card found, so no log is being kept.</b>";
+  else if (s.logToSd) h += " <a href=/log download>Download the log</a> | <a href='/log?previous=1' download>the one before it</a>";
+  h += "<br>The log names your area, your Wi-Fi network and addresses on your network. Remove those before posting it in public.</p>";
   h += "<button>Save settings</button></form>";
 
   h += "<h2>SAVED ON THE PANEL</h2>";
@@ -330,6 +338,7 @@ static void handleSave() {
   s.keywords = arg("keywords");
   s.alertNewNodes = server.hasArg("alnew");
   s.alertSound = server.hasArg("sound");
+  s.logToSd = server.hasArg("logsd");
   c.brightness = argInt("bright", c.brightness, 10, 100);
   s.idleMin = argInt("ambient", s.idleMin, 0, 240);
   s.dimMode = arg("dim");
@@ -370,6 +379,39 @@ static void handleWifiReset() {
   ESP.restart();
 }
 
+// The log file from the SD card (3.1.49). Sent whole, by the network task: lim::LOG_FILE_MAX keeps that short.
+static void handleLog() {
+  bool previous = server.hasArg("previous");
+  if (!previous) {  // have the card task write what is still waiting, so the file ends at "now"
+    uint32_t before = logfile::flushCount(), t0 = millis();
+    logfile::askFlush();
+    while (logfile::flushCount() == before && millis() - t0 < 1500) delay(20);
+  }
+  size_t size = 0;
+  void *f = net::logOpen(previous, size);
+  uint8_t *buf = f ? (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM) : nullptr;
+  if (!f || !buf) {
+    if (f) net::logClose(f);
+    server.send(404, "text/plain; charset=utf-8",
+                !net::sdReady() ? "No memory card in the panel, so no log is kept.\n"
+                                : previous ? "There is no earlier log file yet.\n" : "No log file yet. Is \"Keep a log on the SD card\" ticked on the settings page?\n");
+    return;
+  }
+  server.setContentLength(size);
+  server.sendHeader("Content-Disposition", previous ? "attachment; filename=\"meshtop-log-previous.txt\"" : "attachment; filename=\"meshtop-log.txt\"");
+  server.send(200, "text/plain; charset=utf-8", "");
+  uint32_t t0 = millis();
+  for (size_t sent = 0; sent < size && server.client().connected() && millis() - t0 < 30000;) {
+    size_t n = net::logRead(f, buf, std::min<size_t>(4096, size - sent));
+    if (!n) break;
+    server.sendContent((const char *)buf, n);
+    sent += n;
+  }
+  heap_caps_free(buf);
+  net::logClose(f);
+  Serial.printf("[web] log file sent (%s, %u bytes, %u ms)\n", previous ? "the one before" : "current", (unsigned)size, (unsigned)(millis() - t0));
+}
+
 void begin() {
   if (started) return;
   started = true;
@@ -377,6 +419,7 @@ void begin() {
   server.on("/save", HTTP_POST, handleSave);
   server.on("/messages", HTTP_GET, handleMessages);
   server.on("/unlock", HTTP_POST, handleUnlock);
+  server.on("/log", HTTP_GET, handleLog);
   {
     static const char *HEADERS[] = {"Cookie"};
     server.collectHeaders(HEADERS, 1);

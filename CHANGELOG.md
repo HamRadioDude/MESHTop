@@ -2,6 +2,84 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## 4.0.0 for the ESP32-P4 panels (the first build not called a test build)
+The same source as 4.0.0-alpha12 and 3.1.50, with the version name changed and nothing else.
+- On a panel, with alpha12: Wi-Fi, the CoreScope connection and Bluetooth to a MeshCore companion radio work,
+  and the panel is much more responsive than alpha11. That is one panel and a short session.
+- Not yet tried on a P4: the log on the SD card (needs a FAT32 card), changing the settings while a node list
+  loads, and a night of running. The release notes say so.
+
+## 4.0.0-alpha12 (test build, CrowPanel Advanced ESP32-P4 only)
+The P4 build brought up to the same source as 3.1.50. Since alpha11 (which was 3.1.40) that is everything in
+3.1.41 to 3.1.50: the node list in pages on servers that don't say "more", the server address cleaned up, the
+new servers in the list, the screen that can turn off, the map routes drawn by MESHtop itself, the traffic
+panel and Chatter only drawn where they change, the alert flash as four bars, channel downloads once, the
+two-second wait after a settings change, the log on the SD card, and a node list stopped when the settings
+change.
+- **Built, not run.** Both variants compile (chips before revision 3, and revision 3 or later). Nobody has had
+  any of the 3.1.41 to 3.1.50 work on a P4 panel. The drawing work was measured on the S3 only: the P4 draws
+  its screen differently, so the gains there may be smaller, or not there.
+- The log on the card needs a FAT32 card on these panels, like the map tiles.
+- The simulator at 1024 x 600: 94 checks pass. One fails ("trace pop-up keeps counting": it reads "0 s" where
+  the check expects "1 s" after 1.2 seconds; the pop-up is otherwise the same as at 800 x 480, where it
+  passes). Whether that also failed on alpha11 was not checked. The new Chatter download check is left out at
+  this size because its taps are placed for 800 x 480.
+
+## 3.1.50 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+3.1.48 with the settings saved five times in a row, across three servers, while node lists were still loading:
+no failed allocation, no restart, internal memory no lower than 2,491 bytes (479 with three in a row on
+3.1.46). The two-second wait of 3.1.47 helps; it is not a floor. The same log showed a fault:
+- **A node list that is loading is stopped when the server, area or radius is changed, and what it had still
+  to deliver is left out.** Until now the network task finished the list it was loading before it looked at
+  the new settings, while the screen side had already emptied its node list for the new server. So the last
+  pages of the old server's list landed in the emptied list. In the log: 427 nodes on the panel where
+  Chicagoland's list had delivered 727 (the first 300 were emptied out by the next save), and 881 where
+  Michigan's delivered 472 (those 427 from Chicagoland were still there, on the map of another server).
+  Anyone who corrects a setting within the 40 to 80 seconds a list takes to load could get this: too few
+  nodes, or nodes of the server before, until the next change of server.
+- How: the settings that decide what is fetched (server, area, radius, data source) are numbered. The network
+  task stops between pages when the number has moved on, without counting it as a failure or waiting before
+  it loads again, and everything it posts carries the number it was fetched under; the screen side leaves out
+  nodes, observers, channels, messages, packets and area look-ups with an old number.
+- It also saves the time: a list nobody wants any more was loaded to the end first, 40 to 80 seconds on a
+  large server, before the new one started.
+- New log line: `[nodes] stopped before page N: the settings were changed`.
+- **Not tested on a panel.** It builds and the checks pass, but nothing here can change settings in the
+  middle of a node list. To try it: change the server, and while "Loading nodes" still shows, change it again.
+  The node count in the `[mem]` line should then match "kept ... near you" of the last list, give or take the
+  few the live feed adds.
+- Everything in 3.1.49 is included (the log on the SD card), also not yet run on a panel.
+
+## 3.1.49 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
+3.1.48 ran for 18 hours on Chicagoland: no restart, no failed allocation, internal memory at rest the same at the
+end as at the start (33.6 KB, lowest 5,883 bytes), and on the map hardly a redraw over 0.05 seconds. It is the
+release. This build adds one thing to it.
+- **The log is kept on the SD card too, and the settings page hands it out.** Until now a log needed a USB
+  cable and a serial monitor, and a panel on a power bank had to be unplugged and started again to get one,
+  which loses what led up to the problem. Everything the panel prints now also goes to
+  `/scopething/logs/meshtop-log.txt` on the card, written every few seconds by the task that reads map tiles.
+  At about 1 MB the file becomes `meshtop-log-previous.txt` and a new one starts, so the log never takes more
+  than about 2 MB. Under LOG on the settings page: "Download the log" and "the one before it", and a tick box
+  to switch it off (it is on unless you untick it).
+- Each line in the file starts with the date and time (the time since power-on until the clock is set). The
+  USB log is exactly as before.
+- **The first lines after a start say why the panel started:** power on, restart asked for, crash, watchdog,
+  brownout. After "it restarted by itself", that is the line to look for.
+- The lines waiting to be written are held in PSRAM (two buffers of 32 KB), never in internal memory. If the
+  card can't keep up, lines are left out and the file says how many bytes; the panel never waits for the card
+  to print a line. Without a card nothing is kept and nothing else changes.
+- What a crash loses: up to the last five seconds, the lines not yet written. What the next start writes (why
+  it started) is there.
+- The file names your area, your Wi-Fi network and addresses on your network, like the USB log. The settings
+  page says so next to the links. It holds no message text, no PINs and no passwords.
+- Sending a file takes the network task a second or two, during which the live feed is not read (it catches
+  up). That is why the files are 1 MB and not larger.
+- Tested here: the buffer (line stamps, a card that can't keep up, switched off, no card) on a computer with
+  stand-ins for the panel's libraries (`sim/logtest`). **Not tested here: the card, the download and a night
+  of running. That needs a panel.**
+- Code space left: about 4.8 KB of program and 4.6 KB of constants before another 64 KB page is needed.
+- Everything in 3.1.48 is included.
+
 ## 3.1.48 (test build, CrowPanel 7" only; the P4 build stays 4.0.0-alpha11)
 3.1.47 on NashMesh: the map as on 3.1.46 (19 to 25 frames a second, longest pause 0.11 to 0.17 seconds), the
 traffic panel's time in the `[draw]` line now a real figure (about 1 second of every 30), internal memory no
@@ -395,8 +473,6 @@ included, and until now anyone on the same Wi-Fi could read them on the settings
   Symo: the panel's own code in a desktop window, or full screen at boot on a Raspberry Pi with an HDMI or DSI
   touch screen. Your companion radio connects by USB (companion USB firmware). Nothing changes for the panel.
   Updated to build with 3.1.40: colour emoji, the Messages page PIN and deleting saved chats work on Linux too.
-- Linux: the radio can also connect by Bluetooth (BlueZ, companion BLE firmware); see `linux/README.md`.
-- Linux: up to date with 3.1.48: CARTO for the day map and stand-in tiles, long node lists, pasted page addresses.
 
 ## 3.1.27 (test build)
 - **Fixed map tiles going black one at a time and coming back** (new in 3.1.26). When PSRAM was under 800 KB

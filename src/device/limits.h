@@ -48,6 +48,14 @@ constexpr uint32_t TILE_WAIT_RESCUE_MS = 3 * 60 * 1000;
 // How long one tile download waits for internal RAM to come back before it is put off (3.1.41).
 constexpr uint32_t TILE_GATE_WAIT_MS = 2500;
 
+// ---- the log file on the SD card (3.1.49)
+// The log is kept in two files, the one being written and the one before it. At about 110 KB an hour on a quiet
+// server that is some 9 hours each. A whole file is sent by the settings page in one go, by the network task,
+// so it must not be so big that the live feed goes unanswered for long.
+constexpr size_t LOG_FILE_MAX = 1024 * 1024;
+// With less than this free on the card (when the card says how much), no log is written.
+constexpr uint64_t LOG_MIN_FREE = 20ull * 1024 * 1024;
+
 // ---- distances and times
 // Nodes kept from CoreScope: your radius plus this, so repeaters just outside still get names on paths.
 constexpr double KEEP_MARGIN_MI = 25;

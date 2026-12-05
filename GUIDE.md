@@ -225,6 +225,17 @@ More answers, to the questions people ask most, are in the [FAQ](FAQ.md).
 | Wi-Fi keeps dropping | MESHtop needs 2.4 GHz Wi-Fi. Restarting the router often clears it. |
 
 ### Getting a log (for bug reports)
+**From the memory card, no cable (3.1.49 and later, with a microSD card in the panel):**
+1. Open the settings page (the address is on the STATUS tab) and scroll to **LOG**.
+2. Click **Download the log**. If the problem happened some hours ago, also take **the one before it**.
+3. **Before posting it, remove your Wi-Fi name, location and anything else private.**
+
+The panel writes the log to the card as it runs, in two files of about 1 MB (some hours each), in
+`/scopething/logs`. Each line starts with the date and time, or with the time since power-on until the
+clock is set. The first lines after a start say why the panel started (power on, crash, watchdog), which is
+the thing to look for after "it restarted by itself". Untick **Keep a log on the SD card** to switch it off.
+
+**By USB cable (any version, or without a card):**
 1. Plug the panel into your computer by USB-C.
 2. Open a serial monitor at **115200** baud (the web flashers above have one, or use the Arduino IDE).
 3. Restart the panel and reproduce the problem, then copy the text.

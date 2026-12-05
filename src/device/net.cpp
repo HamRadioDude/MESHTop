@@ -43,6 +43,7 @@
 #include "core/stamp.h"
 #include "net_int.h"
 #include "core/tiles.h"
+#include "device/serial_log.h"  // last: Serial is the tee that also keeps the log for the SD card
 
 extern const uint8_t ca_bundle_start[] asm("_binary_data_x509_crt_bundle_start");
 extern const uint8_t ca_bundle_end[] asm("_binary_data_x509_crt_bundle_end");
@@ -131,7 +132,13 @@ void ensureQueues() {
   portEXIT_CRITICAL(&mux);
 }
 
+static std::atomic<uint32_t> wantedGen{0}, activeGen{0};  // settings asked for by the UI; settings this task works under
+void wantDataGen(uint32_t g) { wantedGen = g; }
+static bool superseded() { return wantedGen.load() != activeGen.load(); }
+static bool dirStopped = false;  // the node list was stopped because the settings changed: not a failure
+
 void post(Event *e) {
+  e->dataGen = activeGen;
   ensureQueues();
   if (xQueueSend(evQ, &e, e->type == EV_PACKET ? 0 : pdMS_TO_TICKS(200)) != pdTRUE) {
     if (e->pix) tilePixGive(e->pix);
@@ -147,7 +154,8 @@ void request(Req *r) {
   // map tiles go to the card worker first: reading the card must never wait behind a slow download
   bool card = (r->type == RQ_TILE && !r->sdTried) || r->type == RQ_APPEND || r->type == RQ_READ || r->type == RQ_CHAT_CLEAR;
   QueueHandle_t q = card ? sdQ : rqQ;
-  if (xQueueSend(q, &r, 0) != pdTRUE) delete r;
+  // a settings change must not be lost to a full queue (the node list waits for it: wantDataGen)
+  if (xQueueSend(q, &r, r->type == RQ_CONFIG ? pdMS_TO_TICKS(300) : 0) != pdTRUE) delete r;
 }
 void dropTiles() { tileGen++; }
 uint32_t currentTileGen() { return tileGen; }
@@ -554,6 +562,11 @@ static bool loadDirectory() {
   std::vector<std::string> mine;
   for (auto &m : store::listsSnapshot().myNodes) mine.push_back(m.first);
   for (int offset = 0, page = 0; page < 100; page++) {
+    if (superseded()) {  // the settings were changed meanwhile: this list is for the server or area before
+      Serial.printf("[nodes] stopped before page %d: the settings were changed\n", page);
+      dirStopped = true;
+      return false;
+    }
     if (page) tilesMeanwhile(2);  // here, not at the end of the round: the last page's parsed list is gone by now
     dirStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
     PDoc doc;
@@ -1151,6 +1164,7 @@ std::string chipNote() { return ""; }
 static void task(void *) {
   sdBegin();
   sdChecked = true;
+  logfile::cardThere(sdReady());  // no card: no log file, and what was kept since power-on is dropped
   WiFi.onEvent(onWifiEvent);
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("meshtop");
@@ -1260,6 +1274,7 @@ static void task(void *) {
           if (!doWifiConnect(wr->a, wr->b, portal)) startPortal(portal);
         } else if (wr->type == RQ_CONFIG) {
           cfg = wr->cfg;
+          activeGen = wr->dataGen;
           if (coreScopeOff() && !cfg.s.demo) {  // "Use without Wi-Fi (radio only)": close the setup hotspot
             Serial.println("[wifi] radio only chosen: closing the setup hotspot, staying offline");
             stopPortalSafe();
@@ -1335,6 +1350,7 @@ static void task(void *) {
         bool areaChanged = r->cfg.s.area != cfg.s.area || r->cfg.s.radiusMi != cfg.s.radiusMi;  // either one: reload nodes near you
         bool tzChanged = r->cfg.tz != cfg.tz;
         cfg = r->cfg;
+        activeGen = r->dataGen;
         // A change made on the settings page: the browser is still being answered, and loads the page again
         // straight away. Starting the look-up of the area, the new live feed and the node list in that same
         // moment is what took internal memory lowest in the logs (479 bytes once, with three changes in a row).
@@ -1429,6 +1445,16 @@ static void task(void *) {
       post(e);
     }
 
+    {  // The UI said the settings changed, and the change itself never arrived (a full queue): don't wait for ever
+      static uint32_t waitingSince = 0;
+      if (!superseded()) waitingSince = 0;
+      else if (!waitingSince) waitingSince = st::stamp(millis());
+      else if (millis() - waitingSince > 15000 && uxQueueMessagesWaiting(rqQ) == 0) {
+        Serial.println("[net] a settings change did not arrive here: carrying on with the settings before");
+        activeGen = wantedGen.load();
+        waitingSince = 0;
+      }
+    }
     bool settled = !settleUntil || (int32_t)(millis() - settleUntil) >= 0;
     if (settled) settleUntil = 0;
     if (needCenter && settled) {
@@ -1456,12 +1482,16 @@ static void task(void *) {
       // The node list: at start (needDir), then refreshed hourly. Failures back off instead of asking a
       // struggling server again straight away: 30 s, 1, 2, 4, then every 5 min at start; 5, 10, 20, then
       // every 30 min for the hourly refresh (the old list stays in use meanwhile).
-      bool due = settled && (int32_t)(now - dirRetryAt) >= 0 && (needDir || (lastDir && now - lastDir > 60 * 60000));
+      bool due = settled && !superseded() && (int32_t)(now - dirRetryAt) >= 0 && (needDir || (lastDir && now - lastDir > 60 * 60000));
       if (due) {
         dirQuiet = !needDir && wsLive;
+        dirStopped = false;
         bool ok = loadDirectory();
         dirQuiet = false;
-        if (ok) {
+        if (!ok && dirStopped) {  // stopped for new settings: load again under those, with no wait and no failure counted
+          needDir = true;
+          dirRetryAt = millis();
+        } else if (ok) {
           needDir = false;
           dirFails = 0;
           lastDir = lastObs = millis();

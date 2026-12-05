@@ -15,6 +15,7 @@
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 #include <lvgl.h>
+#include "device/serial_log.h"  // last: Serial is the tee that also keeps the log for the SD card
 
 namespace board {
 
