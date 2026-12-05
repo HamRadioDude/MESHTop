@@ -124,6 +124,7 @@ bool sdReady();
 void *logOpen(bool previous, size_t &size);  // nullptr: there is none
 size_t logRead(void *h, uint8_t *dst, size_t max);
 void logClose(void *h);
+void wifiForgetKept();  // P4: forget the Wi-Fi name and password MESHtop keeps itself (4.0.1)
 void resetWifi();      // network task only (web page)
 
 st::ConnState conn();

@@ -2,6 +2,23 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## 4.0.1 for the ESP32-P4 panels (test build)
+4.0.0 on NashMesh, with a radio on Bluetooth and no SD card: internal memory ran out (lowest 232 bytes) while
+the node list loaded with the live feed up and map tiles downloading; the driver of the link to the ESP32-C6
+could not get a 9 KB block and stopped the panel ("assert failed: sdio_rx_get_buffer"). After the restart the
+panel asked for Wi-Fi again. Before the crash it showed 77 nodes where the S3 shows about 770.
+- **Ordinary allocations of 128 bytes and more go to PSRAM on the P4** (24 MB of it is free), which leaves
+  internal memory to the link to the C6. Connections' secure buffers were there already.
+- **No map tiles are downloaded between the pages of a node list** on the P4.
+- **MESHtop keeps the Wi-Fi name and password itself on the P4** and uses them when the Wi-Fi chip has none
+  after a restart. With the firmware some panels come with, the C6 hands nothing back ("No wifi saved"), so
+  every restart ended in the setup screen. Forgetting Wi-Fi (STATUS, or a finger on the screen at power-on)
+  forgets this copy too. The password is in the panel's settings storage, like the S3's Wi-Fi driver keeps it.
+- **Not run on a panel.** Whether the first change is enough is what the "lowest" in the `[mem]` line of the
+  next log says. Join Wi-Fi once more after flashing: this build only starts keeping it from then on.
+- Not looked into yet: hundreds of `setSocketOption(): fail` lines while a download was stalling.
+- The S3 build is unchanged by this (3.1.50).
+
 ## 4.0.0 for the ESP32-P4 panels (the first build not called a test build)
 The same source as 4.0.0-alpha12 and 3.1.50, with the version name changed and nothing else.
 - On a panel, with alpha12: Wi-Fi, the CoreScope connection and Bluetooth to a MeshCore companion radio work,
@@ -473,6 +490,8 @@ included, and until now anyone on the same Wi-Fi could read them on the settings
   Symo: the panel's own code in a desktop window, or full screen at boot on a Raspberry Pi with an HDMI or DSI
   touch screen. Your companion radio connects by USB (companion USB firmware). Nothing changes for the panel.
   Updated to build with 3.1.40: colour emoji, the Messages page PIN and deleting saved chats work on Linux too.
+- Linux: the radio can also connect by Bluetooth (BlueZ, companion BLE firmware); see `linux/README.md`.
+- Linux: up to date with 3.1.48: CARTO for the day map and stand-in tiles, long node lists, pasted page addresses.
 
 ## 3.1.27 (test build)
 - **Fixed map tiles going black one at a time and coming back** (new in 3.1.26). When PSRAM was under 800 KB

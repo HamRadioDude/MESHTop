@@ -562,12 +562,17 @@ static bool loadDirectory() {
   std::vector<std::string> mine;
   for (auto &m : store::listsSnapshot().myNodes) mine.push_back(m.first);
   for (int offset = 0, page = 0; page < 100; page++) {
+#if CONFIG_IDF_TARGET_ESP32P4
+    const int tilesBetweenPages = 0;  // 4.0.1: a node list, the live feed and tile downloads together ran the link to the C6 out of memory
+#else
+    const int tilesBetweenPages = 2;
+#endif
     if (superseded()) {  // the settings were changed meanwhile: this list is for the server or area before
       Serial.printf("[nodes] stopped before page %d: the settings were changed\n", page);
       dirStopped = true;
       return false;
     }
-    if (page) tilesMeanwhile(2);  // here, not at the end of the round: the last page's parsed list is gone by now
+    if (page) tilesMeanwhile(tilesBetweenPages);  // here, not at the end of the round: the last page's parsed list is gone by now
     dirStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
     PDoc doc;
     int code = getJsonRetry(base() + "/api/nodes?limit=" + std::to_string(NODE_PAGE) + "&offset=" + std::to_string(offset), doc, &f, 25000);
@@ -1000,7 +1005,58 @@ static void saveLowTx(bool on) {
   p.putBool("lowtx", on);
   p.end();
 }
+// ESP32-P4 panels (4.0.1): the Wi-Fi name and password are kept by MESHtop too. On the S3 the Wi-Fi driver keeps
+// them; on the P4 Wi-Fi is the ESP32-C6's, and with the firmware some panels come with it hands nothing back
+// after a restart ("No wifi saved"), so every restart, and every crash, ended in the setup screen.
+static std::string keptSsid, keptPass;
+static void wifiKeepLoad() {
+#if CONFIG_IDF_TARGET_ESP32P4
+  Preferences p;
+  if (!p.begin("scopething", true)) return;
+  keptSsid = p.getString("wssid", "").c_str();
+  keptPass = p.getString("wpass", "").c_str();
+  p.end();
+#endif
+}
+static void wifiKeep(const std::string &ssid, const std::string &pass) {
+#if CONFIG_IDF_TARGET_ESP32P4
+  if (ssid.empty() || (ssid == keptSsid && pass == keptPass)) return;
+  Preferences p;
+  if (!p.begin("scopething", false)) return;
+  p.putString("wssid", ssid.c_str());
+  p.putString("wpass", pass.c_str());
+  p.end();
+  keptSsid = ssid;
+  keptPass = pass;
+  Serial.printf("[wifi] %s kept for the next start\n", ssid.c_str());
+#else
+  (void)ssid;
+  (void)pass;
+#endif
+}
+void wifiForgetKept() {
+#if CONFIG_IDF_TARGET_ESP32P4
+  Preferences p;
+  if (p.begin("scopething", false)) {
+    p.remove("wssid");
+    p.remove("wpass");
+    p.end();
+  }
+  keptSsid.clear();
+  keptPass.clear();
+#endif
+}
+static std::string wifiPass() {  // the saved network's password: the Wi-Fi driver's, or (P4) the one MESHtop kept
+  std::string p = wm.getWiFiPass(true).c_str();
+  return p.empty() ? keptPass : p;
+}
+static bool tryJoinRaw(const std::string &ssid, const std::string &pass, bool lowTx, int ms);
 static bool tryJoin(const std::string &ssid, const std::string &pass, bool lowTx, int ms) {
+  bool ok = tryJoinRaw(ssid, pass, lowTx, ms);
+  if (ok) wifiKeep(ssid, pass);
+  return ok;
+}
+static bool tryJoinRaw(const std::string &ssid, const std::string &pass, bool lowTx, int ms) {
   WiFi.disconnect(false, false);
   delay(150);
   lastReason = 0;
@@ -1174,6 +1230,12 @@ static void task(void *) {
   wm.setDarkMode(true);
   wm.setConfigPortalTimeout(300);  // router down? retry the saved network every 5 minutes
   std::string savedSsid = wm.getWiFiSSID(true).c_str();
+  wifiKeepLoad();
+  bool fromKept = savedSsid.empty() && !keptSsid.empty();  // P4: the C6 has none, MESHtop has
+  if (fromKept) {
+    savedSsid = keptSsid;
+    Serial.printf("[wifi] the Wi-Fi chip has no saved network: using the one MESHtop kept (%s)\n", savedSsid.c_str());
+  }
   bool portal;
   // Radio only needs no Wi-Fi: no setup hotspot, no restarts. Join the saved network if there is one; if that
   // fails, the loop below keeps trying it in the background. STATUS > Wi-Fi sets one up on the screen.
@@ -1181,13 +1243,13 @@ static void task(void *) {
   wifiBusyN++;  // boot-time join: keep Bluetooth quiet until it's done
   if (radioOnlyBoot) {
     portal = false;
-    if (!savedSsid.empty()) tryJoin(savedSsid, wm.getWiFiPass(true).c_str(), lowTxSaved(), 20000);
+    if (!savedSsid.empty()) tryJoin(savedSsid, wifiPass().c_str(), lowTxSaved(), 20000);
     Serial.printf("[wifi] radio only: %s\n", savedSsid.empty() ? "no Wi-Fi set up, staying offline"
                                                    : WiFi.status() == WL_CONNECTED ? "joined the saved network"
                                                                                     : "saved network not there, trying in the background");
     if (WiFi.status() != WL_CONNECTED) setStatus(st::CONN_LIVE, "Radio only: no Wi-Fi");
-  } else if (lowTxSaved() && !savedSsid.empty()) {
-    portal = !tryJoin(savedSsid, wm.getWiFiPass(true).c_str(), true, 20000);
+  } else if ((lowTxSaved() || fromKept) && !savedSsid.empty()) {
+    portal = !tryJoin(savedSsid, wifiPass().c_str(), lowTxSaved(), 20000);
     if (portal) portal = !wm.autoConnect(PORTAL_SSID);
   } else {
     portal = !wm.autoConnect(PORTAL_SSID);
@@ -1195,7 +1257,7 @@ static void task(void *) {
     if (portal && !savedSsid.empty() && isHandshakeFail(lastReason)) {
       stopPortalSafe();
       WiFi.mode(WIFI_STA);
-      if (tryJoin(savedSsid, wm.getWiFiPass(true).c_str(), true, 20000)) {
+      if (tryJoin(savedSsid, wifiPass().c_str(), true, 20000)) {
         saveLowTx(true);
         portal = false;
       } else {
@@ -1210,7 +1272,7 @@ static void task(void *) {
     stopPortalSafe();
     WiFi.mode(WIFI_STA);
     delay(2000);
-    if (tryJoin(savedSsid, wm.getWiFiPass(true).c_str(), lowTxSaved(), 15000)) portal = false;
+    if (tryJoin(savedSsid, wifiPass().c_str(), lowTxSaved(), 15000)) portal = false;
   }
   if (portal) {
     stopPortalSafe();
@@ -1421,6 +1483,7 @@ static void task(void *) {
     if (!online) {
       online = true;
       savedSsid = WiFi.SSID().c_str();  // joined from the screen: reconnect to it if it drops
+      if (WiFi.psk().length()) wifiKeep(savedSsid, WiFi.psk().c_str());  // P4: joined through the setup hotspot
       if (reconnTry || reconnecting) Serial.printf("[wifi] back after %d paced tries\n", reconnTry + (reconnecting ? 1 : 0));
       reconnecting = false;
       reconnTry = 0;
@@ -1547,6 +1610,7 @@ void start(const store::DeviceCfg &c) {
 }
 
 void resetWifi() {
+  wifiForgetKept();
   wm.resetSettings();
 }
 

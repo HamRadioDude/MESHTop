@@ -881,6 +881,13 @@ static inline void lpMark(int part, uint32_t &t0) {
 
 void setup() {
   mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);
+#if CONFIG_IDF_TARGET_ESP32P4
+  // 4.0.1: on the P4 everything of 128 bytes and more that is simply "allocated" goes to PSRAM (it has 32 MB,
+  // 24 MB of it free). Internal memory is what the link to the ESP32-C6 needs, in 9 KB blocks of DMA memory:
+  // with 4.0.0 on NashMesh it ran out (lowest 232 bytes) and the link's driver stopped the panel
+  // ("assert failed: sdio_rx_get_buffer"). Whatever must be internal asks for that by name and still gets it.
+  heap_caps_malloc_extmem_enable(128);
+#endif
   heap_caps_register_failed_alloc_callback(onAllocFailed);
   // The screen loop runs above the network task and the card worker (both priority 1 on this core): equal
   // priorities take turns, so a tile decode could cut into a frame. The loop sleeps every pass, so they still
@@ -924,6 +931,7 @@ void setup() {
       Serial.println("[main] touch held at boot: forgetting Wi-Fi");
       WiFi.mode(WIFI_STA);
       WiFi.disconnect(true, true);
+      net::wifiForgetKept();
       board::beep(300);
       delay(400);
       board::loop();
