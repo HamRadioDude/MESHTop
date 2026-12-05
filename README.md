@@ -2,8 +2,8 @@
 Got a question? The **[FAQ](FAQ.md)** probably answers it. Please....
 ![MESHtop on the desk](images/meshtop-desk.jpg)
 
-**A desk screen for your MeshCore mesh.** MESHtop turns the Elecrow CrowPanel Advance 7" (ESP32-S3, 800x480 touch)
-into a live map and messenger for [MeshCore](https://github.com/meshcore-dev/MeshCore). It pairs with your own
+**A desk screen for your MeshCore mesh.** MESHtop turns an Elecrow CrowPanel 7" touch screen (the ESP32-S3
+"Advance" or the ESP32-P4 "Advanced"), or a Raspberry Pi, into a live map and messenger for [MeshCore](https://github.com/meshcore-dev/MeshCore). It pairs with your own
 MeshCore companion radio over Bluetooth, so you can read and send messages without picking up your phone, and it
 pulls in live traffic from a [CoreScope](https://github.com/Kpa-clawbot/CoreScope) server, so you see what your
 radio hears and what the whole network hears, on one screen. No computer needed once it's set up.
@@ -14,15 +14,27 @@ New to this? Start with the step-by-step **[beginner's guide](GUIDE.md)**.
 
 ## Which file do I need?
 
-MESHtop runs on two panels. Their firmware files are **not** interchangeable.
+MESHtop runs on two panels, and on Linux. The panels' firmware files are **not** interchangeable.
 
 | Your panel | Screen | Chip | Get | File names start with |
 |---|---|---|---|---|
 | Elecrow CrowPanel **Advance** 7" | 800 x 480 | ESP32-S3 | the latest **3.1.x** release (stable) | `meshtop-v3...` |
-| Elecrow CrowPanel **Advanced** 7" (also 9", 10.1") with ESP32-P4 | 1024 x 600 | ESP32-P4 + ESP32-C6 | the latest **4.0.0-alpha** pre-release (early test: Bluetooth to the radio isn't working yet) | `meshtop-p4-v4...` |
+| Elecrow CrowPanel **Advanced** 7" (also 9", 10.1") with ESP32-P4 | 1024 x 600 | ESP32-P4 + ESP32-C6 | the latest **4.0.x** release (newer and less tested: Wi-Fi, CoreScope and Bluetooth to the radio work) | `meshtop-p4-v4...` |
+| Raspberry Pi or a Linux PC | your own HDMI or DSI screen, or a window | - | build it from the [`linux`](linux/README.md) folder | - |
 
 A file flashed on the wrong panel does no harm. It won't start, and flashing the right file fixes it.
-Everything below, and the guide, describe the ESP32-S3 panel.
+Everything below, and the guide, describe the ESP32-S3 panel. What's different on the others:
+
+**ESP32-P4 panels.** Same screens and features, on a bigger screen with far more memory. Three things differ:
+- There are two builds, one per chip generation. The flasher shows your chip revision when it connects:
+  **v1.x or v2.x** takes the `chip-before-rev3` file, **v3 and newer** takes the `chip-rev3-or-later` file.
+  The wrong one won't start, and flashing the other fixes it.
+- The memory card must be **FAT32**. exFAT cards are not seen, so cards over 32 GB usually need reformatting.
+- It has been tested on the 7" panel only. If you run it on a 9" or 10.1", please open an issue and say how it went.
+
+**Raspberry Pi and Linux.** Thanks to Symo, the same MESHtop runs in a window on a Linux PC, or full screen on
+a Raspberry Pi with an HDMI or DSI touch screen. Your radio connects by USB or Bluetooth. See
+[linux/README.md](linux/README.md).
 
 ☕ **Like MESHtop?** [Buy me a coffee](https://buymeacoffee.com/hamradiodude). It helps keep the updates coming.
 
@@ -44,10 +56,18 @@ Everything below, and the guide, describe the ESP32-S3 panel.
   - chats **saved on the SD card**, so they survive restarts and updates, and a **Messages page** to read them
     in your phone's browser
   - **"Leave messages for my phone"**: messages stay waiting on your radio for the MeshCore phone app
-- **STATUS**: connection, packets per minute, nodes known, data source, map card, dimming.
+- **STATUS**: connection, packets per minute, nodes known, data source, map card, dimming. The screen can dim
+  or turn off when untouched.
 - **Data source**: CoreScope and your radio, CoreScope only, or your radio only.
 - **Settings page** in your browser (scan the QR code on STATUS): CoreScope server, your area and radius, night
   map style, alerts and more.
+- **Log file on the memory card**: download it from the settings page, no USB cable needed. Useful when
+  reporting a problem.
+
+### Reporting a problem
+Open an [issue](https://github.com/HamRadioDude/MESHTop/issues), one per problem, and attach the log from the
+settings page if you can. Before you post a log, take out anything personal: the line naming your area, your
+Wi-Fi network name and the addresses on your home network.
 
 ### Privacy
 Nothing from your own radio is ever sent to CoreScope or anywhere else on the network: MESHtop only *reads* from
@@ -58,7 +78,8 @@ CoreScope. In radio-only mode CoreScope is never contacted at all. This is check
 *Shopping links in the [guide](GUIDE.md) may be affiliate links: buying through them can earn me a small
 commission at no extra cost to you, which helps me eat and keeps MESHtop free.*
 
-- **Elecrow CrowPanel Advance 7" (ESP32-S3)**, hardware V1.3, V1.4 or V1.5 (on the board's label).
+- **Elecrow CrowPanel Advance 7" (ESP32-S3)**, hardware V1.3, V1.4 or V1.5 (on the board's label), **or** an
+  Elecrow CrowPanel Advanced 7" with the ESP32-P4.
 - **A MeshCore companion radio (optional)** with the **Companion Radio (BLE)** firmware from
   [flasher.meshcore.io](https://flasher.meshcore.io). Either:
   - **the companion you already have**, the one you use with the MeshCore phone app. MESHtop connects to it over
@@ -67,9 +88,15 @@ commission at no extra cost to you, which helps me eat and keeps MESHtop free.*
     case's radio pod.
 
   Without a radio, MESHtop still shows CoreScope's map and channels.
-- **Optional microSD card** (FAT32 or exFAT) for offline maps.
-- **Optional case**: STEP files in [`case/`](case); printable STL files on Printables (link in the release
-  notes). Print settings and assembly are in the [guide](GUIDE.md).
+- **Optional microSD card** for offline maps, saved chats and the log file. FAT32 or exFAT on the ESP32-S3
+  panel, FAT32 only on the ESP32-P4.
+- **Optional case**: STEP files for the ESP32-S3 case in [`case/`](case), and printable files on Printables:
+  - ESP32-S3: [V2.3 case](https://www.printables.com/model/1937221-meshtop-v23-crowpanel-advance-7-esp32-s3-desk-case),
+    or the [original case and stand](https://www.printables.com/model/1926746-meshtop-elecrow-crowpanel-7-desk-case-stand-for-me)
+  - ESP32-P4: [P4 case](https://www.printables.com/model/1942511-meshtop-p4-crowpanel-advanced-7-esp32-p4-desk-case)
+    (not test printed yet)
+
+  Print settings and assembly are in the [guide](GUIDE.md).
 
 ## Install
 Use Chrome or Edge with the panel plugged in by USB-C, and a web flasher that lets you set the address, such as
@@ -79,6 +106,9 @@ Flash Download Tool works too. Download the files from the GitHub release:
 - **New panel:** `meshtop-vX.Y.Z-FULL-at-0x0.bin` at **0x0**. Erasing first is a good idea. This wipes saved settings.
 - **Updating:** `meshtop-vX.Y.Z-UPDATE-at-0x10000.bin` at **0x10000**. **Don't press Erase.** Keeps Wi-Fi, area,
   PIN and all settings.
+
+On an ESP32-P4 panel the file names start with `meshtop-p4-` and end with your chip generation (see
+[Which file do I need?](#which-file-do-i-need)). The addresses are the same.
 
 The address matters: some flashers default to 0x1000, which leaves the panel in a boot loop ("Invalid image block,
 can't boot"). To recover, erase and flash the FULL file at 0x0.
@@ -108,6 +138,8 @@ panel downloads while online are saved in `/maps/osm`, so places you've looked a
 
     pio run -e crowpanel7                  # build
     pio run -e crowpanel7 -t upload        # build and flash over USB
+    pio run -e crowpanel_p4                # ESP32-P4, chip before revision 3
+    pio run -e crowpanel_p4_r3             # ESP32-P4, chip revision 3 or later
 
 The first build takes a while (10-20 minutes): `custom_sdkconfig` makes pioarduino recompile the ESP-IDF libraries
 with this project's settings, and `tools/fatfs_exfat.py` switches on exFAT in FatFs first. Later builds are quick.
@@ -148,6 +180,7 @@ rename). Keep them, so updates keep everyone's settings.
 - `tools` - build checks (privacy, exFAT), CA bundle generator, screenshot converter, emoji table maker
 - `licenses` - licences of artwork compiled into the firmware (the emoji)
 - `tools/mappack` - map pack maker for the memory card (Node.js)
+- `linux` - MESHtop for Linux and Raspberry Pi (same `src/`, Linux versions of the hardware parts)
 - `case` - 3D-printable case: bezel, back cover, radio pod, stand, and the full assembly (STEP)
 
 ## Map data
