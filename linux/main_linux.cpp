@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 
+#include "device/logfile.h"
 #include "paths.h"
 #include "radio_link.h"
 
@@ -71,6 +72,14 @@ int httpPort() {
 // takes to answer (moments, normally); 4 s at most, so stopping the service never hangs.
 void quit(int code) {
   if (!bleradio::stop(4000)) Serial.println("[linux] the radio link didn't close within 4 s: quitting anyway");
+  // The log file is written every 5 s by the card thread: have it write the rest, which is often what says
+  // why MESHtop stopped. 1.5 s at most, as web.cpp's download waits: the card thread looks once a second.
+  // (quit() is never called on the card thread, so this can't wait on itself.)
+  if (logfile::keeping()) {
+    uint32_t before = logfile::flushCount(), t0 = millis();
+    logfile::askFlush();
+    while (logfile::flushCount() == before && millis() - t0 < 1500) delay(10);
+  }
   fflush(stdout);
   std::_Exit(code);
 }
@@ -87,9 +96,12 @@ int main() {
   // covers every library too. Writes then just fail, and the code handles that.
   signal(SIGPIPE, SIG_IGN);
   setvbuf(stdout, nullptr, _IOLBF, 0);  // one log line at a time, so journald sees each as it happens
-  printf("[linux] data folder %s\n", lx::dataDir().c_str());
+  // Everything printed through Serial also goes to the panel's log tee, which keeps the log file in the data
+  // folder (3.1.49; net_linux.cpp writes it). main.cpp and web.cpp print through the tee already.
+  SerialPort::tee = [](const uint8_t *b, size_t n) { logfile::tee.write(b, n); };
+  Serial.printf("[linux] data folder %s\n", lx::dataDir().c_str());
   if (access(lx::dataDir().c_str(), W_OK) != 0)  // maps, chats and settings would all silently not save
-    printf("[linux] WARNING: can't write to the data folder (%s); set MESHTOP_DATA to a folder you own\n", strerror(errno));
+    Serial.printf("[linux] WARNING: can't write to the data folder (%s); set MESHTOP_DATA to a folder you own\n", strerror(errno));
   setup();
   for (;;) loop();
 }

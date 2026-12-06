@@ -37,12 +37,13 @@ LV_OBJ := $(patsubst $(LVGL)/%.c,$(BUILD)/lvgl/%.o,$(LV_SRC))
 SHARED := $(ROOT)/src/main.cpp $(ROOT)/src/device/store.cpp $(ROOT)/src/device/web.cpp \
           $(ROOT)/src/core/model.cpp $(ROOT)/src/core/companion.cpp $(ROOT)/src/core/tiles.cpp \
           $(ROOT)/src/ui/ui.cpp $(ROOT)/src/ui/ui_map.cpp $(ROOT)/src/ui/ui_radio.cpp $(ROOT)/src/ui/emoji_font.cpp \
-          $(ROOT)/src/app/demo.cpp $(ROOT)/src/app/radio_bridge.cpp $(ROOT)/sim/extmem_host.cpp
+          $(ROOT)/src/app/demo.cpp $(ROOT)/src/app/radio_bridge.cpp $(ROOT)/sim/extmem_host.cpp \
+          $(ROOT)/src/device/logfile.cpp
 # C files from src/ (the colour emoji pictures, 3.1.32)
 SHARED_C := $(ROOT)/src/ui/emoji_data.c
 OWN := main_linux.cpp board_linux.cpp net_linux.cpp ble_linux.cpp radio_serial.cpp radio_ble.cpp compat/preferences.cpp compat/webserver.cpp
 APP_OBJ := $(patsubst %.cpp,$(BUILD)/shared/%.o,$(notdir $(SHARED))) $(patsubst %.c,$(BUILD)/shared/%.o,$(notdir $(SHARED_C))) $(patsubst %.cpp,$(BUILD)/own/%.o,$(OWN))
-HDRS := $(wildcard $(ROOT)/src/*/*.h) $(wildcard *.h) $(wildcard compat/*.h)
+HDRS := $(wildcard $(ROOT)/src/*/*.h) $(wildcard *.h) $(wildcard compat/*.h) $(wildcard compat/*/*.h)
 
 all: $(BUILD)/meshtop
 
