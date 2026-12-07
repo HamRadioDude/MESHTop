@@ -8,7 +8,8 @@
 #include <cstring>
 #include <string>
 
-#include "esp_random.h"  // esp_random(): the panel's Arduino.h brings it in too
+#include "esp_heap_caps.h"  // heap_caps_malloc() and MALLOC_CAP_*: web.cpp's log download uses them (3.1.49)
+#include "esp_random.h"     // esp_random(): the panel's Arduino.h brings it in too
 
 #define IRAM_ATTR
 
@@ -28,24 +29,67 @@ typedef void *TaskHandle_t;
 inline TaskHandle_t xTaskGetHandle(const char *) { return nullptr; }
 inline unsigned uxTaskGetStackHighWaterMark(TaskHandle_t) { return 0; }
 
-// ---- Serial: the log goes to stdout (journald on a Pi)
-struct SerialPort {
-  void begin(unsigned long) {}
-  void print(const char *s) {
-    fputs(s, stdout);
-    fflush(stdout);
+// Why the panel started (3.1.49 logs it at start-up). A Linux program isn't reset like a chip, so: unknown.
+enum esp_reset_reason_t {
+  ESP_RST_UNKNOWN, ESP_RST_POWERON, ESP_RST_EXT, ESP_RST_SW, ESP_RST_PANIC, ESP_RST_INT_WDT, ESP_RST_TASK_WDT,
+  ESP_RST_WDT, ESP_RST_DEEPSLEEP, ESP_RST_BROWNOUT, ESP_RST_SDIO, ESP_RST_USB,
+};
+inline esp_reset_reason_t esp_reset_reason() { return ESP_RST_UNKNOWN; }
+
+// ---- Print: what Serial and the panel's log tee (device/logfile.h, 3.1.49) print through
+class Print {
+ public:
+  virtual ~Print() = default;
+  virtual size_t write(uint8_t c) = 0;
+  virtual size_t write(const uint8_t *b, size_t n) = 0;
+  size_t print(const char *s) { return s ? emit((const uint8_t *)s, strlen(s)) : 0; }
+  size_t println(const char *s = "") {
+    std::string l = s ? s : "";
+    l += '\n';
+    return emit((const uint8_t *)l.data(), l.size());
   }
-  void println(const char *s = "") {
-    fputs(s, stdout);
-    fputc('\n', stdout);
-    fflush(stdout);
-  }
-  __attribute__((format(printf, 2, 3))) void printf(const char *fmt, ...) {
-    va_list a;
+  __attribute__((format(printf, 2, 3))) size_t printf(const char *fmt, ...) {
+    char buf[512];
+    va_list a, b;
     va_start(a, fmt);
-    vfprintf(stdout, fmt, a);
+    va_copy(b, a);
+    int n = vsnprintf(buf, sizeof buf, fmt, a);
     va_end(a);
+    size_t r = 0;
+    if (n >= (int)sizeof buf) {
+      std::string s((size_t)n, '\0');
+      vsnprintf(s.data(), (size_t)n + 1, fmt, b);
+      r = emit((const uint8_t *)s.data(), (size_t)n);
+    } else if (n > 0) {
+      r = emit((const uint8_t *)buf, (size_t)n);
+    }
+    va_end(b);
+    return r;
+  }
+
+ protected:
+  virtual size_t emit(const uint8_t *b, size_t n) { return write(b, n); }  // where print/println/printf go
+};
+
+// ---- Serial: the log goes to stdout (journald on a Pi). Once main_linux.cpp sets `tee`, print/println/printf
+// go through the panel's log tee as well, so the log file in the data folder (3.1.49) has Linux's own lines
+// too. write() is the plain port: the tee itself prints through it (src/device/logfile.cpp), as on the panel.
+struct SerialPort : Print {
+  static inline void (*tee)(const uint8_t *b, size_t n) = nullptr;
+  void begin(unsigned long) {}
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *b, size_t n) override {
+    fwrite(b, 1, n, stdout);
     fflush(stdout);
+    return n;
+  }
+  using Print::write;
+
+ protected:
+  size_t emit(const uint8_t *b, size_t n) override {
+    if (tee) tee(b, n);
+    else write(b, n);
+    return n;
   }
 };
 extern SerialPort Serial;

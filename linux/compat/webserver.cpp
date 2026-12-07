@@ -141,6 +141,8 @@ void WebServer::serve(int fd) {
   args_.clear();
   extra_.clear();
   sent_ = false;
+  failed_ = false;
+  contentLength_ = -1;
   std::string path = target;
   size_t q = target.find('?');
   if (q != std::string::npos) {
@@ -172,13 +174,31 @@ void WebServer::send(int code, const char *type, const String &body) {
   if (clientFd_ < 0 || sent_) return;
   sent_ = true;
   const char *reason = code == 200 ? "OK" : code == 303 ? "See Other" : code == 404 ? "Not Found" : "Error";
+  size_t length = contentLength_ >= 0 ? (size_t)contentLength_ : body.length();
   std::string out = "HTTP/1.0 " + std::to_string(code) + " " + reason + "\r\nContent-Type: " + type +
-                    "\r\nContent-Length: " + std::to_string(body.length()) + "\r\nConnection: close\r\n" + extra_ + "\r\n" + body.str();
+                    "\r\nContent-Length: " + std::to_string(length) + "\r\nConnection: close\r\n" + extra_ + "\r\n" + body.str();
+  sendAll(out.data(), out.size());
+}
+
+void WebServer::setContentLength(size_t n) {
+  contentLength_ = (long)n;
+  deadline_ = millis() + 30000;  // a file sent in pieces: the panel allows it 30 s (web.cpp, handleLog)
+  timeval tv{5, 0};              // and a Wi-Fi hiccup of a second or two doesn't end the download
+  if (clientFd_ >= 0) setsockopt(clientFd_, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+}
+
+void WebServer::sendContent(const char *data, size_t n) {
+  if (clientFd_ < 0 || !sent_) return;
+  sendAll(data, n);
+}
+
+bool WebServer::sendAll(const char *p, size_t n) {
   size_t at = 0;
-  while (at < out.size()) {
-    if (late()) return;  // a client reading very slowly: give up rather than hold up the live feed
-    ssize_t w = ::send(clientFd_, out.data() + at, out.size() - at, MSG_NOSIGNAL);
-    if (w <= 0) return;
-    at += (size_t)w;
+  while (at < n && !failed_) {
+    if (late()) failed_ = true;  // a client reading very slowly: give up rather than hold up the live feed
+    ssize_t w = failed_ ? -1 : ::send(clientFd_, p + at, n - at, MSG_NOSIGNAL);
+    if (w <= 0) failed_ = true;
+    else at += (size_t)w;
   }
+  return !failed_;
 }

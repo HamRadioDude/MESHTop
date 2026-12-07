@@ -31,6 +31,16 @@ class WebServer {
   void sendHeader(const char *name, const String &value) { sendHeader(name, value.c_str()); }
   void send(int code, const char *type = "text/plain", const String &body = String());
   void send(int code, const char *type, const char *body) { send(code, type, String(body)); }
+  // A reply sent in pieces (web.cpp's log download, 3.1.49): setContentLength(), send() with an empty body for
+  // the headers, then sendContent() for each piece while client().connected(). Such a reply may take up to
+  // 30 s, as the panel's does; anything else keeps the 3 s limit.
+  void setContentLength(size_t n);
+  void sendContent(const char *data, size_t n);
+  struct Client {
+    const WebServer *ws;
+    bool connected() const { return ws->clientFd_ >= 0 && !ws->failed_ && !ws->late(); }
+  };
+  Client client() const { return Client{this}; }
 
  private:
   struct Route {
@@ -42,6 +52,8 @@ class WebServer {
   Handler notFound_;
   int listenFd_ = -1, clientFd_ = -1;
   bool sent_ = false;
+  bool failed_ = false;        // writing this reply failed (the browser went away, or too slow)
+  long contentLength_ = -1;    // setContentLength(): the length send() announces instead of its body's
   bool begun_ = false;      // begin() was called: keep trying to listen if the port was busy
   uint32_t retryAt_ = 0;    // when to try the port again
   uint32_t deadline_ = 0;   // the current request must be read and answered by this millis()
@@ -52,4 +64,5 @@ class WebServer {
   bool listenNow(bool quiet);
   bool late() const { return (int32_t)(millis() - deadline_) > 0; }
   void serve(int fd);
+  bool sendAll(const char *p, size_t n);
 };

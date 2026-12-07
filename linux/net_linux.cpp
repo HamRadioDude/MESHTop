@@ -41,6 +41,8 @@
 
 #include "core/chatlog.h"
 #include "core/tiles.h"
+#include "device/limits.h"
+#include "device/logfile.h"
 #include "device/web.h"
 #include "paths.h"
 
@@ -163,10 +165,10 @@ struct Queue {
   std::condition_variable cv, room;  // cv: something to take; room: space to put
   std::deque<T> q;
   size_t cap = 96;
-  bool push(T v, int waitMs = 0) {
+  bool push(T v, int waitMs = 0, bool always = false) {  // always: past the limit, for what must never be dropped
     {
       std::unique_lock<std::mutex> g(m);
-      if (q.size() >= cap &&
+      if (!always && q.size() >= cap &&
           (waitMs <= 0 || !room.wait_for(g, std::chrono::milliseconds(waitMs), [this] { return q.size() < cap; })))
         return false;
       q.push_back(v);
@@ -194,11 +196,26 @@ struct Queue {
     room.notify_one();
     return true;
   }
+  size_t size() {
+    std::lock_guard<std::mutex> g(m);
+    return q.size();
+  }
 };
 static Queue<Event *> evQ;
 static Queue<Req *> rqQ, sdQ, dlQ;
 
+// Settings numbers (3.1.50, as device/net.cpp): main.cpp numbers the settings each time the server, area, radius
+// or data source changes, and leaves out what was fetched under an older number. wantedGen is the number the UI
+// has asked for (set at once, from the UI thread); activeGen is the one the network thread works under (from
+// the RQ_CONFIG that carries it). Everything posted carries activeGen. Between the two, a node list in progress
+// stops, and loads again under the new settings.
+static std::atomic<uint32_t> wantedGen{0}, activeGen{0};
+void wantDataGen(uint32_t g) { wantedGen = g; }
+static bool superseded() { return wantedGen.load() != activeGen.load(); }
+static bool dirStopped = false;  // the node list was stopped because the settings changed: not a failure
+
 void post(Event *e) {
+  e->dataGen = activeGen;
   if (!evQ.push(e, e->type == EV_PACKET ? 0 : 200)) {
     free(e->pix);
     delete e;
@@ -209,7 +226,8 @@ void request(Req *r) {
   // map tiles go to the card worker first: reading the disk never waits behind a download
   bool card = (r->type == RQ_TILE && !r->sdTried) || r->type == RQ_APPEND || r->type == RQ_READ || r->type == RQ_CHAT_CLEAR;
   Queue<Req *> &q = card ? sdQ : r->type == RQ_TILE ? dlQ : rqQ;
-  if (!q.push(r)) delete r;
+  // a settings change is never lost to a full queue (the node list waits for it: wantDataGen)
+  if (!q.push(r, 0, r->type == RQ_CONFIG)) delete r;
 }
 void dropTiles() { tileGen++; }
 // A CARTO key is set, and CARTO's light map is wanted by day too. main.cpp says so here when the settings
@@ -356,6 +374,7 @@ static int getJsonRetry(const std::string &url, JsonDocument &doc, const JsonDoc
   int code = 0;
   for (int attempt = 0; attempt < 3; attempt++) {
     if (attempt) {
+      if (superseded()) break;  // the settings changed meanwhile: this server may not be wanted any more
       Serial.printf("[http] retrying (%d/2) in %d s\n", attempt, attempt * 2);
       delay(2000 * attempt);
     }
@@ -630,7 +649,7 @@ static void startWs() {
   wsc::url = base() + "/ws";
   wsc::closeConn();
   wsc::started = true;
-  wsc::retryAt = 0;
+  wsc::retryAt = millis();  // not 0: after 24.8 days of uptime "now - 0" counts as the past no longer
   wsc::lastMsg = millis();
   setStatus(st::CONN_WAIT, "Connecting to live feed...");
 }
@@ -681,6 +700,13 @@ static void dirStatus(st::ConnState s, const std::string &m) {
 }
 // Nodes asked for per page. The panel asks for 100 (its memory); here 500 makes fewer, larger requests.
 static constexpr int NODE_PAGE_LINUX = 500;
+// The settings were changed while the node list loaded: it is for the server or area before (3.1.50). Not a
+// failure: netThread loads the list again at once, under the new settings.
+static bool stoppedForNewSettings(int page) {
+  Serial.printf("[nodes] stopped before page %d: the settings were changed\n", page);
+  dirStopped = true;
+  return false;
+}
 static bool loadDirectory() {
   dirStatus(st::CONN_WAIT, "Loading observers...");
   {
@@ -688,6 +714,7 @@ static bool loadDirectory() {
     JsonObject o = f["observers"][0].to<JsonObject>();
     for (const char *k : {"id", "name", "iata", "lat", "lon", "last_seen", "last_packet_at", "packetsLastHour"}) o[k] = true;
     int code = getJsonRetry(base() + "/api/observers", doc, &f);
+    if (code != 200 && superseded()) return stoppedForNewSettings(0);  // a server given up on: no error for it
     if (code != 200) {
       std::string why = code == 404 ? "server says not found - check the address" : code > 0 ? "server error " + std::to_string(code)
                         : code == -2 ? "reply couldn't be read" : std::string("no connection (") + curl_easy_strerror((CURLcode)-code) + ")";
@@ -720,9 +747,14 @@ static bool loadDirectory() {
   f["total"] = true;
   int total = 0;
   for (int offset = 0, page = 0; page < 40; page++) {
+    if (superseded()) return stoppedForNewSettings(page);
     if (!dirQuiet) setStatus(st::CONN_WAIT, "Loading nodes... " + std::to_string(total));
     JsonDocument doc;
     int code = getJsonRetry(base() + "/api/nodes?limit=" + std::to_string(NODE_PAGE_LINUX) + "&offset=" + std::to_string(offset), doc, &f, 25000);
+    // Checked again after the fetch, whatever it returned: a change saved on the settings page between pages
+    // reaches wantDataGen only once the screen has applied it, usually during this fetch. Without this the
+    // last page finished the list and the live feed went back to the server just left.
+    if (superseded()) return stoppedForNewSettings(code == 200 ? page + 1 : page);
     if (code != 200) {
       if (total == 0) {
         dirStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
@@ -761,13 +793,16 @@ static bool loadDirectory() {
     // A long list on a slow server takes minutes: start the live feed after the first page, as the panel does
     // since 3.1.41. Once it is connected the status says LIVE and the rest of the list loads quietly.
     // One try at connecting during the load (it can take seconds); after that the feed is only read here.
-    if (page == 0 && !wsc::started) {
+    if (page == 0 && !wsc::started && !superseded()) {  // superseded: not to the old server (a change made on screen)
       startWs();
       wsPump();
     } else if (wsc::open) {
       wsPump();
     }
     if (wsc::open) dirQuiet = true;
+    // Answer the settings page between pages, as the panel does (net.cpp): otherwise it waits for the whole
+    // list, and a change saved meanwhile (a new server, say) can't stop a list that is no longer wanted.
+    web::loop();
   }
   Event *e = new Event();
   e->type = EV_DIR_DONE;
@@ -1269,11 +1304,70 @@ static void tileThread() {
   }
 }
 
-// The card worker: tiles from the data folder, and the saved chats.
+// ---- the log file (3.1.49). The panel keeps it on its SD card; here it is in the data folder, logs/, in the
+// same two files of up to lim::LOG_FILE_MAX each, written by the card worker only, as on the panel. What goes in
+// is what the panel's log tee (src/device/logfile.cpp) collects: everything printed, with its time.
+static std::string logPath(bool previous) {
+  return lx::dataDir() + (previous ? "/logs/meshtop-log-previous.txt" : "/logs/meshtop-log.txt");
+}
+// "The card": the data folder, when MESHtop can write to it.
+bool sdReady() { return access(lx::dataDir().c_str(), W_OK) == 0; }
+static long logSize = -1;  // of the file being written; -1: not looked at yet
+static void logFlush() {
+  const char *d = nullptr;
+  size_t n = 0, lost = 0;
+  bool some = logfile::take(d, n, lost);
+  struct statvfs v;
+  uint64_t freeBytes = statvfs(lx::dataDir().c_str(), &v) == 0 ? (uint64_t)v.f_bavail * v.f_frsize : 0;  // 0: don't know
+  if (some && sdReady() && !(freeBytes && freeBytes < lim::LOG_MIN_FREE)) {
+    std::string cur = logPath(false);
+    if (logSize < 0) {
+      mkdir((lx::dataDir() + "/logs").c_str(), 0700);  // it names your area, Wi-Fi network and addresses
+      struct stat s;
+      logSize = stat(cur.c_str(), &s) == 0 ? (long)s.st_size : 0;
+    }
+    if ((size_t)logSize + n > lim::LOG_FILE_MAX) {  // this file is full: it becomes "the one before", and a new one starts
+      rename(cur.c_str(), logPath(true).c_str());
+      logSize = 0;
+    }
+    if (FILE *f = fopen(cur.c_str(), "a")) {
+      size_t w = n ? fwrite(d, 1, n, f) : 0;
+      if (lost) {
+        int k = fprintf(f, "%s(%u bytes of the log were not kept here: writing it fell behind)\n", n && d[n - 1] != '\n' ? "\n" : "",
+                        (unsigned)lost);
+        if (k > 0) w += (size_t)k;
+      }
+      fclose(f);
+      logSize += (long)w;
+    }
+  }
+  logfile::flushed();
+}
+// For the settings page's download (web.cpp)
+void *logOpen(bool previous, size_t &size) {
+  size = 0;
+  if (!sdReady()) return nullptr;
+  FILE *f = fopen(logPath(previous).c_str(), "rb");
+  if (!f) return nullptr;
+  struct stat s;
+  size = fstat(fileno(f), &s) == 0 ? (size_t)s.st_size : 0;
+  return f;
+}
+size_t logRead(void *h, uint8_t *dst, size_t max) { return h ? fread(dst, 1, max, (FILE *)h) : 0; }
+void logClose(void *h) {
+  if (h) fclose((FILE *)h);
+}
+
+// The card worker: tiles from the data folder, the saved chats, and the log file.
 static void cardThread() {
   for (;;) {
     Req *r;
-    if (!sdQ.waitPop(r, 1000)) continue;
+    // Wakes once a second with nothing to do, to write the log when it is time (3.1.49)
+    if (!sdQ.waitPop(r, 1000)) {
+      if (logfile::due(millis())) logFlush();
+      continue;
+    }
+    if (logfile::due(millis())) logFlush();
     if (r->type == RQ_APPEND) {
       cardAppend(r->a, r->b);
       delete r;
@@ -1349,17 +1443,27 @@ static void netThread() {
       if (r->type == RQ_CONFIG) {
         store::DeviceCfg old = cfgCopy();
         bool serverChanged = r->cfg.s.server != old.s.server || r->cfg.s.demo != old.s.demo || r->cfg.s.useCoreScope != old.s.useCoreScope;
-        bool areaChanged = r->cfg.s.area != old.s.area;
+        bool areaChanged = r->cfg.s.area != old.s.area || r->cfg.s.radiusMi != old.s.radiusMi;  // as net.cpp
+        // New data settings: the UI has dropped whatever was on its way under the old ones (3.1.50), which can
+        // be the end of a list that finished loading just before; so a list already loaded is loaded again,
+        // as net.cpp does after a new area.
+        bool genChanged = r->dataGen != activeGen.load();
         {
           std::lock_guard<std::mutex> g(cfgMtx);
           cfg = r->cfg;
         }
+        activeGen = r->dataGen;
         cartoKeySet(!r->cfg.cartoKey.empty(), r->cfg.cartoDay);
         if (areaChanged) needCenter = true;
+        if (genChanged && lastDir && !needDir) {
+          needDir = true;
+          dirFails = 0;
+          dirRetryAt = millis();
+        }
         if (serverChanged) {
           needDir = true;
           dirFails = 0;
-          dirRetryAt = 0;
+          dirRetryAt = millis();  // not 0: after 24.8 days of uptime "now - 0" counts as the past no longer
           wsDisconnect();
           healthCache.clear();  // answers and "don't know" belong to the old server
           healthUnknown.clear();
@@ -1389,6 +1493,16 @@ static void netThread() {
       e->type = EV_TIME;
       post(e);
     }
+    {  // The UI said the settings changed, and the change itself never arrived (a full queue): don't wait for ever
+      static uint32_t waitingSince = 0;
+      if (!superseded()) waitingSince = 0;
+      else if (!waitingSince) waitingSince = millis() | 1;
+      else if (millis() - waitingSince > 15000 && rqQ.size() == 0) {
+        Serial.println("[net] a settings change did not arrive here: carrying on with the settings before");
+        activeGen = wantedGen.load();
+        waitingSince = 0;
+      }
+    }
     if (needCenter) {
       needCenter = false;
       geocode();
@@ -1406,15 +1520,22 @@ static void netThread() {
       // meanwhile): 30 s, 1, 2, 4, then every 5 min for the first load; 5, 10, 20, then every 30 min
       // for a refresh, which keeps the old list. With the feed up a refresh leaves the status alone.
       uint32_t now = millis();
-      bool due = needDir || (lastDir && now - lastDir > MESHTOP_DIR_REFRESH_MS);
+      bool due = !superseded() && (needDir || (lastDir && now - lastDir > MESHTOP_DIR_REFRESH_MS));
       if (due && (int32_t)(now - dirRetryAt) >= 0) {
         dirQuiet = !needDir && wsc::open;
+        dirStopped = false;
         bool ok = loadDirectory();
         dirQuiet = false;
-        if (ok) {
+        if ((!ok && dirStopped) || (ok && superseded())) {  // stopped for (or finished under replaced) settings: load
+                                                            // again under the new ones, with no wait and no failure counted
+          needDir = true;
+          dirRetryAt = millis();
+          continue;  // take the new settings first: the feed below would otherwise reconnect to the old server
+        } else if (ok) {
           needDir = false;
           dirFails = 0;
           lastDir = millis();
+          dirRetryAt = lastDir;  // else it stays at its last failure, and 24.8 days on the refresh check reads negative
           if (!wsc::started) startWs();
           else if (!wsc::open) setStatus(st::CONN_WAIT, "Connecting to live feed...");  // not "Loading nodes..."
         } else {
@@ -1441,11 +1562,13 @@ void start(const store::DeviceCfg &c) {
   curl_global_init(CURL_GLOBAL_DEFAULT);
   srand((unsigned)time(nullptr) ^ (unsigned)getpid());  // for WebSocket keys/masks only (not secrets)
   cardBegin();
+  logfile::cardThere(sdReady());  // no data folder to write to: no log file, and what was kept since start is dropped
   std::thread(cardThread).detach();
   std::thread(tileThread).detach();
   std::thread(netThread).detach();
 }
 
 void resetWifi() {}  // the operating system owns Wi-Fi
+void wifiForgetKept() {}  // the P4 panels' own copy of the Wi-Fi password (4.0.1): the operating system keeps Wi-Fi here
 
 }  // namespace net

@@ -42,6 +42,13 @@ changed.
 It opens an 800×480 window (resizable; the picture scales). Click to touch. Settings and saved data go in
 `~/.local/share/meshtop`. The settings page is at http://localhost:8080/
 
+The log is printed (on a Pi, `journalctl -u meshtop` has it) and, as on the panel since 3.1.49, kept in the data
+folder too: `logs/meshtop-log.txt`, up to 1 MB, then it becomes `meshtop-log-previous.txt` and a new one starts.
+"Download the log" on the settings page fetches either. It is written every 5 seconds and once more when MESHtop
+quits, so only a crash or a power cut leaves the last few seconds out of it; it isn't written with less than 20
+MB free, and unticking "Keep a log on the SD card" stops it. The log's `[boot] started because:` line always says
+"unknown" here (that is the panel's reset reason); the journal says why the service started.
+
 ## Raspberry Pi kiosk (starts at boot)
 After building on the Pi:
 
