@@ -9,6 +9,7 @@
 #include "store.h"
 #include "core/chatlog.h"
 #include "core/server.h"
+#include "app/board_name.h"
 
 #include <algorithm>
 #include <map>
@@ -221,7 +222,9 @@ static void handleRoot() {
   h.reserve(14000);
   h += "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MESHtop</title>";
   h += CSS;
-  h += "</head><body><main><h1>MESH<span>top</span></h1><div class=h>CrowPanel 7\" | v" SCOPETHING_VERSION " | ";
+  h += "</head><body><main><h1>MESH<span>top</span></h1><div class=h>";
+  h += esc(boardName());
+  h += " | v" SCOPETHING_VERSION " | ";
   h += esc(store::statusSnapshot());
   h += "</div>";
   if (server.hasArg("saved")) h += "<p class=ok>Saved. The panel is applying your settings.</p>";
