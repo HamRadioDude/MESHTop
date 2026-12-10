@@ -11,6 +11,7 @@
 #include "ui_int.h"
 #include "core/stamp.h"
 #include "core/textfix.h"
+#include "app/board_name.h"
 
 namespace ui {
 using namespace st;
@@ -940,7 +941,7 @@ static void buildStatus(lv_obj_t *s) {
   lv_obj_set_size(dimBtn, 86, 30);
   lv_obj_set_pos(dimBtn, 370, 142);
   // long status / error text scrolls so the reason is always readable
-  for (int i : {3, 5}) {
+  for (int i : {3, 5, 6}) {
     lv_label_set_long_mode(stInfo[i], LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_anim_duration(stInfo[i], 9000, 0);
   }
@@ -1157,7 +1158,7 @@ static void renderStatus() {
   lv_label_set_text(stInfo[4], P->netInfo().c_str());
   std::string card = P->cardInfo();
   if (card != lv_label_get_text(stInfo[5])) lv_label_set_text(stInfo[5], card.c_str());  // same text: keep it scrolling
-  lv_label_set_text(stInfo[6], ("MESHtop " + P->version() + (SCR_W > 800 ? " for CrowPanel P4" : " for CrowPanel 7\"")).c_str());
+  lv_label_set_text(stInfo[6], ("MESHtop " + P->version() + " for " + boardName()).c_str());
   std::string url = P->settingsUrl();
   if (url != lastSetupUrl) {
     lastSetupUrl = url;

@@ -27,6 +27,7 @@
 // 14 KB leaves about 4 KB spare. The 6 KB extra is paid for by the network task (see net.cpp).
 SET_LOOP_TASK_STACK_SIZE(14 * 1024);
 
+#include "app/board_name.h"
 #include "app/demo.h"
 #include "core/stamp.h"
 #include "app/platform.h"
@@ -899,11 +900,8 @@ void setup() {
   Serial.begin(115200);
   // Note: no global PSRAM malloc threshold. Wi-Fi/lwIP/WPA must stay in internal RAM on this build;
   // big app data is put in PSRAM explicitly (PStr, ExtAlloc, LVGL hooks, JSON allocator).
-  #if CONFIG_IDF_TARGET_ESP32P4
-  Serial.println("\nMESHtop v" SCOPETHING_VERSION " for CrowPanel Advanced ESP32-P4");
-#else
-  Serial.println("\nMESHtop v" SCOPETHING_VERSION " for CrowPanel 7\"");
-#endif
+  Serial.print("\nMESHtop v" SCOPETHING_VERSION " for ");
+  Serial.println(boardName());
   {  // why the panel started: the first thing to look for in a log file after "it restarted by itself"
     const char *why = "unknown";
     switch (esp_reset_reason()) {

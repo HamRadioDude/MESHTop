@@ -185,6 +185,9 @@ Forget radio or a new PIN; a new PIN's go-ahead running out, or given while on U
 screen through a BlueZ restart, the adapter being switched off, BlueZ refusing calls, and rfkill.
 `make -C linux ble-test` fails if any of them does, or if a test leaves a process or a folder behind.
 
+`make -C linux board-test` checks the board name the start-up line, the Status page and the settings page
+show: the device tree's model (a Pi's), or "Linux" on a computer without one.
+
 ## Not done yet
 - Change PIN (pairing again with a new PIN) and USB detection with real hardware.
 - A ready-made Raspberry Pi SD card image.
@@ -192,9 +195,11 @@ screen through a BlueZ restart, the adapter being switched off, BlueZ refusing c
 ## Files
 - `main_linux.cpp`: runs `src/main.cpp` and provides what the Arduino core did (time, log, data folder)
 - `board_linux.cpp`: screen, touch, backlight and rotation (SDL2)
+- `board_name.cpp`: the board's name (`src/app/board_name.h`): the device tree's model, else "Linux"
 - `net_linux.cpp`: the network side of `src/device/net.cpp`: CoreScope downloads and live feed, map tiles
 - `ble_linux.cpp`: the radio link the UI sees: USB or Bluetooth, and the queues between it and the UI
 - `radio_serial.cpp`: the USB link; `radio_ble.cpp`: the Bluetooth link (BlueZ over D-Bus, with sd-bus)
-- `test/`: the radio link's tests (`run_ble_tests.py`, the stand-in BlueZ `fake_bluez.py`, `ble_harness.cpp`)
+- `test/`: the radio link's tests (`run_ble_tests.py`, the stand-in BlueZ `fake_bluez.py`, `ble_harness.cpp`),
+  and the board name's (`board_name_test.cpp`)
 - `compat/`: stand-ins for the ESP32/Arduino headers `src/` includes (`Preferences`, `WebServer`, ...)
 - `pi/`: the Raspberry Pi service, its launcher, `meshtop.conf` and the installer
