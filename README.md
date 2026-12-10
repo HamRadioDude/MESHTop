@@ -23,6 +23,11 @@ MESHtop runs on two panels, and on Linux. The panels' firmware files are **not**
 | Raspberry Pi or a Linux PC | your own HDMI or DSI screen, or a window | - | build it from the [`linux`](linux/README.md) folder | - |
 
 A file flashed on the wrong panel does no harm. It won't start, and flashing the right file fixes it.
+
+**Buying an ESP32-S3 panel? Check that it is the Advance.** Elecrow sells two 7" ESP32-S3 panels with almost
+the same name. MESHtop needs the CrowPanel **Advance** 7.0 (SKU DIS02170A, module marked **N16R8**, hardware
+V1.3, V1.4 or V1.5). The plain CrowPanel 7.0 HMI (SKU DIS08070H, module marked N4R8, hardware up to V3.0) is a
+different board with less storage, and MESHtop does not run on it. Check the SKU before you order.
 Everything below, and the guide, describe the ESP32-S3 panel. What's different on the others:
 
 **ESP32-P4 panels.** Same screens and features, on a bigger screen with far more memory. Three things differ:
