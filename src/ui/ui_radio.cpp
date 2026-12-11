@@ -2390,6 +2390,28 @@ static void renderMyRadio() {
     }
   }
 
+  // region scope (only when the radio's firmware has it: 1.15+). It is the radio's own setting (3.1.51).
+  if (r->scopeState >= 0) {
+    lv_obj_t *rs = mkCard(myRoot, CW - 20);
+    cardHeader(rs, "Region scope");
+    wrapLabel(rs, F14, C_TEXT, r->scopeState ? "Now: " + r->scope : "None: what you send is not marked for a region.");
+    wrapLabel(rs, F12, C_DIM, "On some meshes the repeaters only pass on messages marked for their region. Type the region name your local "
+                              "group uses, like sco. Your radio keeps it, so the phone app shows the same one.");
+    lv_obj_t *rr = mkRow(rs);
+    lv_obj_t *sb = mkBtn(rr, "Set region", [](lv_event_t *) {
+      prompt("Region scope", "The region's name, as your local group gives it.", R()->scope, 30, "Save", [](const std::string &t) {
+        if (t.empty()) return false;
+        R()->setScope(t);
+        return true;
+      });
+    }, nullptr, C_BTN, C_TEXT, F14);
+    lv_obj_set_size(sb, 130, 42);
+    if (r->scopeState) {
+      lv_obj_t *cb = mkBtn(rr, "Clear", [](lv_event_t *) { R()->setScope(""); }, nullptr, C_BTN, C_TEXT, F14);
+      lv_obj_set_size(cb, 96, 42);
+    }
+  }
+
   // saved chats: what is kept on the card, the Messages page PIN, delete everything (v3.1.30)
   {
     lv_obj_t *sc = mkCard(myRoot, CW - 20);

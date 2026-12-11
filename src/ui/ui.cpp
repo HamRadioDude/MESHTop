@@ -99,6 +99,12 @@ static void setText(lv_obj_t *label, const char *text) {
   if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
 }
 static void setText(lv_obj_t *label, const std::string &text) { setText(label, text.c_str()); }
+// A number in a label ("%d", "%d mi"), set only when the text changes: setting the same text again still redraws
+static void setNum(lv_obj_t *label, const char *fmt, int v) {
+  char b[40];
+  snprintf(b, sizeof b, fmt, v);
+  setText(label, b);
+}
 static lv_obj_t *mkScroll(lv_obj_t *parent, int x, int y, int w, int h) {
   lv_obj_t *o = mkBox(parent, C_BG, LV_OPA_TRANSP);
   lv_obj_set_pos(o, x, y);
@@ -1115,25 +1121,25 @@ static void renderStatus() {
     std::string note = P->chipNote();
     hide(chipLbl, note.empty());
     hide(chipBtn, note.empty());
-    if (!note.empty() && strcmp(lv_label_get_text(chipLbl), note.c_str())) lv_label_set_text(chipLbl, (note + ". Updating it is needed for Bluetooth to your radio.").c_str());
+    if (!note.empty()) setText(chipLbl, note + ". Updating it is needed for Bluetooth to your radio.");
   }
   static const char *cn[] = {"Connecting", "LIVE", "Offline", "Demo"};
   bool ro = radioOnlyMode();
   Companion *rad = P->radio();
-  if (ro) lv_label_set_text(stVal[0], rad && rad->state == R_READY ? "Radio" : "No radio");
-  else lv_label_set_text(stVal[0], cn[P->conn()]);
-  lv_label_set_text_fmt(stVal[1], "%d", M->pktPerMin(now));
-  lv_label_set_text_fmt(stVal[2], "%d", (int)M->nodes.size());
-  lv_label_set_text_fmt(stVal[3], "%d", mapNodesOnMap());
+  if (ro) setText(stVal[0], rad && rad->state == R_READY ? "Radio" : "No radio");
+  else setText(stVal[0], cn[P->conn()]);
+  setNum(stVal[1], "%d", M->pktPerMin(now));
+  setNum(stVal[2], "%d", (int)M->nodes.size());
+  setNum(stVal[3], "%d", mapNodesOnMap());
   std::string host = M->cfg.server;
   if (host.rfind("://") != std::string::npos) host = host.substr(host.rfind("://") + 3);
   std::string data = M->cfg.demo        ? "Demo mode"
                      : ro               ? "Your radio only (CoreScope off)"
                      : M->cfg.radioOn ? "CoreScope + radio  |  " + host
                                         : "CoreScope only  |  " + host;
-  lv_label_set_text(stInfo[0], data.c_str());
+  setText(stInfo[0], data.c_str());
   // the right-hand panel: CoreScope's observers, or your radio when CoreScope is off
-  lv_label_set_text(obsHead, ro ? "YOUR RADIO" : "OBSERVERS");
+  setText(obsHead, ro ? "YOUR RADIO" : "OBSERVERS");
   hide(obsCount, ro);
   hide(obsList, ro);
   hide(radioBox, !ro);
@@ -1148,17 +1154,21 @@ static void renderStatus() {
       t += std::to_string(M->pktPerMin(now)) + " packets heard in the last minute";
     }
     t += "\n\nCoreScope is off: nothing is fetched from it or sent to it. FEED and CHATTER return when you switch it back on.";
-    lv_label_set_text(radioBox, t.c_str());
+    setText(radioBox, t.c_str());
   }
   std::string area = M->repeaterName.empty() ? M->areaLabel : "Repeater " + M->repeaterName;
-  lv_label_set_text(stInfo[1], area.c_str());
-  if (M->repeaterName.empty()) lv_label_set_text_fmt(stInfo[2], "%d mi", M->cfg.radiusMi);
-  else lv_label_set_text(stInfo[2], "n/a (repeater mode)");
-  lv_label_set_text(stInfo[3], P->connMsg().c_str());
-  lv_label_set_text(stInfo[4], P->netInfo().c_str());
+  setText(stInfo[1], area.c_str());
+  if (M->repeaterName.empty()) setNum(stInfo[2], "%d mi", M->cfg.radiusMi);
+  else setText(stInfo[2], "n/a (repeater mode)");
+  setText(stInfo[3], P->connMsg().c_str());
+  setText(stInfo[4], P->netInfo().c_str());
   std::string card = P->cardInfo();
-  if (card != lv_label_get_text(stInfo[5])) lv_label_set_text(stInfo[5], card.c_str());  // same text: keep it scrolling
-  lv_label_set_text(stInfo[6], ("MESHtop " + P->version() + " for " + boardName()).c_str());
+  setText(stInfo[5], card);
+#ifdef MESHTOP_BOARD_NAME
+  setText(stInfo[6], ("MESHtop " + P->version() + " for " MESHTOP_BOARD_NAME).c_str());
+#else  // Linux: the computer's own name for its board
+  setText(stInfo[6], ("MESHtop " + P->version() + " for " + boardName()).c_str());
+#endif
   std::string url = P->settingsUrl();
   if (url != lastSetupUrl) {
     lastSetupUrl = url;
@@ -1171,7 +1181,7 @@ static void renderObservers() {
   if (radioOnlyMode()) return;
   auto obs = M->observers;
   std::sort(obs.begin(), obs.end(), [](const Observer &a, const Observer &b) { return a.pkh > b.pkh; });
-  lv_label_set_text_fmt(obsCount, "%d", (int)obs.size());
+  setNum(obsCount, "%d", (int)obs.size());
   size_t n = std::min<size_t>(obs.size(), 40);
   int64_t now = P->nowMs();
   for (size_t i = 0; i < n; i++) {
@@ -1198,11 +1208,14 @@ static void renderObservers() {
     lv_obj_t *r = obsRows[i];
     auto &o = obs[i];
     bool fresh = o.last && now - o.last < 15 * 60000;
-    lv_obj_set_style_bg_color(lv_obj_get_child(r, 0), lv_color_hex(fresh ? 0x3DDC97 : 0x5A6675), 0);
-    lv_label_set_text(lv_obj_get_child(r, 1), o.name.empty() ? o.id.substr(0, 8).c_str() : displayName(o.name, o.id).c_str());
+    if (lv_obj_get_user_data(r) != (void *)(intptr_t)(fresh ? 1 : 2)) {  // only when it changes: setting a style redraws
+      lv_obj_set_user_data(r, (void *)(intptr_t)(fresh ? 1 : 2));
+      lv_obj_set_style_bg_color(lv_obj_get_child(r, 0), lv_color_hex(fresh ? 0x3DDC97 : 0x5A6675), 0);
+    }
+    setText(lv_obj_get_child(r, 1), o.name.empty() ? o.id.substr(0, 8).c_str() : displayName(o.name, o.id).c_str());
     std::string sub = (o.iata.empty() ? std::string("") : o.iata + "  |  ") + "seen " + ago(o.last) + " ago";
-    lv_label_set_text(lv_obj_get_child(r, 2), sub.c_str());
-    lv_label_set_text_fmt(lv_obj_get_child(r, 3), "%d/h", o.pkh);
+    setText(lv_obj_get_child(r, 2), sub.c_str());
+    setNum(lv_obj_get_child(r, 3), "%d/h", o.pkh);
     hide(r, false);
   }
   for (size_t i = n; i < obsRows.size(); i++) hide(obsRows[i], true);
