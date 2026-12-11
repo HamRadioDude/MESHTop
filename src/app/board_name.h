@@ -5,14 +5,16 @@
 #ifdef MESHTOP_LINUX
 const char *boardName();  // linux/board_name.cpp: the computer's own name for its board, else "Linux"
 #else
-inline const char *boardName() {
-  // MESHTOP_W, as the Status page chose before: only the ESP32-P4 builds set the bigger screen
-  // (platformio.ini), and a build flag is seen by every file without an include, the desktop simulator's
-  // 1024 x 600 build too, which has no sdkconfig.h for CONFIG_IDF_TARGET_ESP32P4.
+// MESHTOP_W, as the Status page chose before: only the ESP32-P4 builds set the bigger screen
+// (platformio.ini), and a build flag is seen by every file without an include, the desktop simulator's
+// 1024 x 600 build too, which has no sdkconfig.h for CONFIG_IDF_TARGET_ESP32P4.
+// On the panels the name is also a string the compiler can join to its neighbours (MESHTOP_BOARD_NAME):
+// the ESP32-S3 build has only a few KB of program space left, and putting the name together while running
+// cost it 632 bytes (3.1.51).
 #if defined(MESHTOP_W) && MESHTOP_W > 800
-  return "CrowPanel Advanced ESP32-P4";
+#define MESHTOP_BOARD_NAME "CrowPanel Advanced ESP32-P4"
 #else
-  return "CrowPanel 7\"";
+#define MESHTOP_BOARD_NAME "CrowPanel 7\""
 #endif
-}
+inline const char *boardName() { return MESHTOP_BOARD_NAME; }
 #endif
