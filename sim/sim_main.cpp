@@ -223,6 +223,12 @@ static void fakeRadioRx(const std::vector<uint8_t> &c) {
       return;
     }
     case 6: case 7: case 8: case 9: case 11: case 12: case 13: case 14: case 15: case 16: case 37: case 38: r = {0}; break;
+    case 63: case 64: {  // the default scope (3.1.51): held as the radio would, as {name[31], key[16]} or nothing
+      static std::vector<uint8_t> scope;
+      if (c[0] == 63) scope.assign(c.size() >= 48 ? c.begin() + 1 : c.end(), c.size() >= 48 ? c.begin() + 48 : c.end()), r = {0};
+      else r = {28}, r.insert(r.end(), scope.begin(), scope.end());
+      break;
+    }
     default: r = {1, 1};
   }
   toPanel.push_back(r);

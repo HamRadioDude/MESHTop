@@ -24,6 +24,9 @@ struct FakeRadio {
   bool oldFirmware = false;  // before 1.14: no path hash mode
   uint8_t hashMode = 0;
   bool dropNextOk = false;  // the radio saves the channel but its "OK" never arrives
+  std::string scopeName;    // the default scope (firmware 1.15+)
+  uint8_t scopeKey[16] = {};
+  int scopeSets = 0;
   std::deque<std::vector<uint8_t>> toRadio;
   Companion *c = nullptr;
 
@@ -64,6 +67,39 @@ struct FakeRadio {
         std::string n = i < SLOTS ? name[i] : "";
         for (int k = 0; k < 32; k++) r.push_back(k < (int)n.size() ? n[k] : 0);
         for (int k = 0; k < 16; k++) r.push_back(i < SLOTS ? key[i][k] : 0);
+        reply(r);
+        break;
+      }
+      case 63:  // set the default scope, as MyMesh.cpp does: {63, name[31], key[16]}, or shorter for none
+        if (oldFirmware) {
+          reply({1, 1});
+          break;
+        }
+        scopeSets++;
+        if (f.size() >= 1 + 31 + 16) {
+          size_t n = strnlen((const char *)&f[1], 31);
+          if (n == 0 || n >= 31) {
+            reply({1, 6});
+            break;
+          }
+          scopeName = std::string((const char *)&f[1], n);
+          memcpy(scopeKey, &f[32], 16);
+        } else {
+          scopeName.clear();
+          memset(scopeKey, 0, 16);
+        }
+        reply({0});
+        break;
+      case 64: {  // get the default scope
+        if (oldFirmware) {
+          reply({1, 1});
+          break;
+        }
+        std::vector<uint8_t> r = {28};
+        if (!scopeName.empty()) {
+          for (int k = 0; k < 31; k++) r.push_back(k < (int)scopeName.size() ? scopeName[k] : 0);
+          r.insert(r.end(), scopeKey, scopeKey + 16);
+        }
         reply(r);
         break;
       }
@@ -179,6 +215,33 @@ int main() {
   c.setPathHashSize(2);
   r.run();
   check(r.hashMode == 2, "...and nothing is sent to it");
+
+  // region scope (the radio's default scope, firmware 1.15+)
+  check(c.scopeState == -1, "older radio firmware: the region scope setting is hidden");
+  c.setScope("sco");
+  r.run();
+  check(r.scopeSets == 0, "...and nothing is sent to it");
+  r.oldFirmware = false;
+  c.connected();
+  r.run();
+  check(c.scopeState == 0 && c.scope.empty(), "a radio with no region scope set says so");
+  c.setScope("#sco ");
+  r.run();
+  // SHA-256("#sco"), first 16 bytes: the key MeshCore's TransportKeyStore::getAutoKeyFor() makes of the name
+  static const uint8_t scoKey[16] = {0xa1, 0x86, 0x7c, 0xe3, 0x05, 0xc1, 0x44, 0x2c, 0x18, 0x52, 0x26, 0xdd, 0x79, 0xca, 0x32, 0x9f};
+  check(r.scopeName == "sco" && !memcmp(r.scopeKey, scoKey, 16), "setting a region sends its name without the # and the key made of \"#name\"");
+  check(c.scopeState == 1 && c.scope == "sco", "...and the panel shows it");
+  c.connected();
+  r.run();
+  check(c.scopeState == 1 && c.scope == "sco", "the region the radio holds is read on connecting");
+  int sets = r.scopeSets;
+  c.setScope("two words");
+  c.setScope("$private");
+  r.run();
+  check(r.scopeSets == sets && r.scopeName == "sco", "a name that can't be a public region is not sent");
+  c.setScope("");
+  r.run();
+  check(r.scopeName.empty() && c.scopeState == 0 && c.scope.empty(), "clearing it reaches the radio");
 
   printf(fails ? "RADIO TESTS FAILED (%d)\n" : "RADIO TESTS OK\n", fails);
   return fails ? 1 : 0;
