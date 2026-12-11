@@ -2,6 +2,44 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## 3.1.51 for the CrowPanel 7" (ESP32-S3) and 4.0.2 for the ESP32-P4 panels (test builds)
+One source for both. Neither has run on a panel yet.
+- **The node list is kept on the memory card** (issue #14). After a restart the map shows the nodes of the last
+  run straight away, while CoreScope's list is fetched again (minutes on a big server). The file is
+  `/scopething/nodes.txt`. It is written page by page under another name while a list downloads and only takes
+  the place of the one before when the whole list has arrived, so a download that fails half way, a settings
+  change in the middle or a power cut leaves the last whole list. A list is only used for the server, area and
+  radius it was fetched for. It holds what CoreScope's list gave and nothing a radio connected to the panel
+  heard. Not used in demo mode or radio-only mode. Needs a card; without one nothing changes.
+  The list is put back a few nodes at a time, each lot once the screen has taken the one before: all at once
+  would be more internal memory than the S3 has.
+- **Region scope** (issue #18): MESH, My radio, "Region scope", when the radio's firmware has it (MeshCore
+  1.15 or later). It sets the radio's own default scope, the region everything it floods is marked for, which
+  is what repeaters that only pass on their own region's traffic look at. Type the region's name, like `sco`.
+  The radio keeps it (in its own settings, like the MeshCore app's "default scope"), so it also applies to
+  what the phone app sends, and a region set in the app shows here. Public regions only: a private region
+  (`$name`) has a key that can't be made from its name. From MeshCore's source (`CMD_SET_DEFAULT_FLOOD_SCOPE`
+  63, `CMD_GET_DEFAULT_FLOOD_SCOPE` 64, the key being the first 16 bytes of SHA-256 of `#name`), tested against
+  a stand-in radio (`sim/test_radio.cpp`). **Not tried with a real radio or a scoped repeater.**
+- **Mayo Mesh** (`corescope.mayomesh.net`: Ireland, Scotland, Isle of Man, the north of England) is in the
+  server list. Its node list, observers and channels answer as MESHtop asks for them; the live feed was not
+  tried from here.
+- **The Status tab only redraws what changed.** Every line was set again on each update, and setting a label
+  redraws it even when the text is the same. The observers list too.
+- **The board's name is fixed text again on the panels.** Putting it together while running (the change for
+  Linux, PR #20) cost the S3 632 bytes of program space. On Linux nothing changes.
+- **P4: the start-up log no longer says the Wi-Fi chip is "too old for Bluetooth" when it isn't.** The C6
+  gives its version a moment after the link comes up and reads 0.0.0 until then; 4.0.1 looked once, straight
+  away. Bluetooth itself worked (it looked again five seconds later). The `[c6]` line now waits for the
+  version too. This is worked out from one log; the next P4 log shows whether it is right.
+- **The S3 program now needs one more 64 KB page.** It is about 1 KB over the 27 pages it had, so it takes 64 KB
+  more of the 8 MB of PSRAM the program is copied into at start (under 1 %). There is about 64 KB of program
+  space to grow into again. Constants: about 3 KB left before they need another page too.
+- Not done: the Mesh tab redrawing while a node list loads, and the pause when a channel is opened in
+  Chatter. Both need measuring first.
+- The simulator: 96 checks pass at 800 x 480; at 1024 x 600, 94 pass and the same one fails as before
+  ("trace pop-up keeps counting").
+
 ## 4.0.1 for the ESP32-P4 panels (test build)
 4.0.0 on NashMesh, with a radio on Bluetooth and no SD card: internal memory ran out (lowest 232 bytes) while
 the node list loaded with the live feed up and map tiles downloading; the driver of the link to the ESP32-C6

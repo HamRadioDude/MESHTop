@@ -15,6 +15,9 @@ If it still happens on the latest release, open an issue, **one problem per issu
   log (USB-C, 115200 baud). **Remove your Wi-Fi name, location and anything else
   private before posting it.**
 
+If I ask for more information and hear nothing for 7 days, I close the issue. Nothing is lost: answer on it
+whenever you can and it gets reopened.
+
 ## Asking for a feature or another device
 Open an issue for it, one idea per issue, and say what you would use it for. Requests in YouTube comments only
 reach one person; an issue here can be seen, discussed and picked up by anyone who is able to help. If you can

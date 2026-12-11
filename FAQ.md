@@ -16,6 +16,9 @@ Jump to: [Getting it running](#getting-it-running) · [Updating](#updating) · [
 Two, and only these two:
 - **Elecrow CrowPanel Advance 7"** (ESP32-S3, 800 x 480), hardware V1.3, V1.4 or V1.5. The version is on the
   board's label. This is the main one, and what the guide describes.
+  Not the plain "CrowPanel 7.0 HMI" (SKU DIS08070H, hardware up to V3.0, module marked N4R8): that is a
+  different board with 4 MB of storage, and MESHtop does not run on it. The Advance is SKU DIS02170A, with a
+  module marked N16R8.
 - **Elecrow CrowPanel Advanced 7" with ESP32-P4** (1024 x 600, also the 9" and 10.1"). Supported from 4.0.0. It has had
   far less testing than the S3 panel, on one 7" panel so far: reports from other sizes are welcome.
 
@@ -138,6 +141,12 @@ pick that mesh's CoreScope server.
 No. MESHtop only reads from CoreScope. Nothing your radio hears or sends is passed on. With **Data source** set
 to *My radio only*, CoreScope is never contacted at all. Every build is checked for this.
 
+### The map is empty for a few minutes after a restart
+From 3.1.51 (P4: 4.0.2), with a memory card in the panel, the node list is kept on the card and shown again at
+once after a restart, while CoreScope's list is fetched afresh. Without a card the map fills in as the list
+downloads, which takes a few minutes on a big server. The saved list is only used for the same server, area
+and radius.
+
 ### It says CONNECTING for a long time
 The panel can't reach the CoreScope server. Check the server address on the settings page and your internet.
 The map and your radio still work.
@@ -149,6 +158,12 @@ The map and your radio still work.
 2. Check the PIN (MeshCore's default is 123456).
 3. Make sure the radio has the **Companion Radio (BLE)** firmware.
 4. Restart the panel.
+
+### People in the next region can't hear me (region scopes)
+Some meshes, in the UK for one, have repeaters that only pass on messages marked for their region. From 3.1.51
+(P4: 4.0.2), with MeshCore 1.15 or later on your radio: MESH, My radio, **Region scope**, and type the region
+name your local group uses. The radio keeps it, so the MeshCore phone app shows the same one. If the Region
+scope box isn't there, your radio's firmware is older than 1.15.
 
 ### Can the panel and the phone app use the radio at the same time?
 No. A companion radio talks to one device at a time. Whichever connects first has it.
