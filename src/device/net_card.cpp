@@ -5,6 +5,7 @@
 #include "core/stamp.h"
 #include "net_int.h"
 #include "core/chatlog.h"
+#include "core/nodefile.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -294,6 +295,84 @@ void logClose(void *h) {
   if (!h) return;
   ((File *)h)->close();
   delete (File *)h;
+}
+
+// ---- the node list kept on the card (3.1.51). The format is in core/nodefile.h.
+// Written page by page while CoreScope's list downloads, under another name: it only takes the place of the
+// list before once the whole list has arrived, so a download that failed half way, a settings change in the
+// middle or a power cut leaves the last whole list in place.
+static const char *NODES = "/scopething/nodes.txt", *NODES_NEW = "/scopething/nodes.new";
+static File nodesOut;
+static bool nodesSaving = false;
+void nodesSaveOpen(const std::string &head) {
+  if (!head.empty()) {
+    nodesSaving = sdOk && !(sdFreeBytes && sdFreeBytes < lim::LOG_MIN_FREE);
+    if (!nodesSaving) return;
+    if (!SDFS.exists("/scopething")) SDFS.mkdir("/scopething");
+    nodesOut = SDFS.open(NODES_NEW, FILE_WRITE);
+    if (nodesOut) nodesOut.print((head + "\n").c_str());
+  } else if (nodesSaving) {
+    nodesOut = SDFS.open(NODES_NEW, FILE_APPEND);
+  }
+  if (!nodesOut) nodesSaving = false;
+}
+void nodesSaveAdd(const RawNode &n) {
+  if (!nodesOut) return;
+  std::string l = st::nodeFileLine(n);
+  if (nodesOut.write((const uint8_t *)l.data(), l.size()) != l.size()) nodesSaving = false;  // card full, or pulled out
+}
+void nodesSaveClose(bool done, bool whole) {
+  if (nodesOut) nodesOut.close();
+  if (!done) return;
+  if (nodesSaving && whole) {
+    if (SDFS.exists(NODES)) SDFS.remove(NODES);  // FAT can't rename over a file
+    SDFS.rename(NODES_NEW, NODES);
+  }
+  nodesSaving = false;
+}
+int nodesLoad(const std::string &head) {
+  if (!sdOk) return -1;
+  File f = SDFS.open(NODES, FILE_READ);
+  if (!f) return -1;
+  size_t n = f.size();
+  char *buf = nullptr;  // the whole file, in PSRAM: about 110 bytes a node
+  if (n && n < 600000 && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > n + lim::READ_TAIL_SPARE) buf = (char *)heap_caps_malloc(n + 1, MALLOC_CAP_SPIRAM);
+  size_t got = buf ? f.read((uint8_t *)buf, n) : 0;
+  f.close();
+  int count = -1;
+  if (buf && got == n) {
+    buf[n] = 0;
+    char *line = buf, *nl = strchr(buf, '\n');
+    if (nl) *nl = 0;
+    if (nl && head == line) {  // fetched for the server, area and radius set now
+      count = 0;
+      Event *e = nullptr;
+      for (line = nl + 1; *line; line = nl ? nl + 1 : line + strlen(line)) {
+        nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        RawNode r;
+        if (!st::nodeFileParse(line, r)) continue;
+        if (!e) {
+          e = new Event();
+          e->type = EV_NODES;
+        }
+        e->nodes.push_back(std::move(r));
+        count++;
+        // A few at a time, and the next few only once the screen has taken these: an event's text is in internal
+        // memory until then, and the whole list at once would be more than there is.
+        if (e->nodes.size() >= 40 || !nl) {
+          post(e);
+          e = nullptr;
+          for (uint32_t t0 = millis(); uxQueueMessagesWaiting(evQ) && millis() - t0 < 5000;) vTaskDelay(pdMS_TO_TICKS(5));
+          if (uxQueueMessagesWaiting(evQ)) break;  // the screen isn't taking them: leave the rest
+        }
+        if (!nl) break;
+      }
+      if (e) post(e);
+    }
+  }
+  free(buf);
+  return count;
 }
 
 // Delete saved chats (v3.1.30). key "": every file in the folder goes. Otherwise each file is rewritten without

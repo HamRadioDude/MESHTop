@@ -37,6 +37,11 @@ extern std::atomic<bool> hasCarto;   // a CARTO key is set
 void sdBegin();
 void doTile(const Req &r, bool online);  // network task: one tile from the card or the internet
 void cardTask(void *);                   // the card worker
+// The node list kept on the card (3.1.51, core/nodefile.h). Network task only.
+void nodesSaveOpen(const std::string &head);  // head: the file's first line when a new list starts, "" to carry on
+void nodesSaveAdd(const RawNode &n);
+void nodesSaveClose(bool done, bool whole = true);  // done: the list is finished; whole: and none of it is missing
+int nodesLoad(const std::string &head);  // posts the saved list as EV_NODES; how many, or -1: none for these settings
 
 // Read the response body ourselves instead of HTTPClient::writeToStream(): that loop spins on the TLS
 // socket without ever yielding, and on a slow transfer it starved the idle task long enough for the

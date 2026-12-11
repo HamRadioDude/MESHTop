@@ -39,6 +39,7 @@
 
 #include "web.h"
 #include "limits.h"
+#include "core/nodefile.h"
 #include "core/server.h"
 #include "core/stamp.h"
 #include "net_int.h"
@@ -513,6 +514,9 @@ static void tilesMeanwhile(int max) {
   }
 }
 
+// The first line of the node list kept on the card: which server, area and radius it was fetched for
+static std::string nodesHead() { return st::nodeFileHead(base(), cfg.s.area, (int)cfg.s.radiusMi); }
+
 static bool loadDirectory() {
   dirStatus(st::CONN_WAIT, "Loading observers...");
   {
@@ -559,6 +563,7 @@ static bool loadDirectory() {
   f["has_more"] = true;  // CoreScope's actual field name
   f["total"] = true;
   int total = 0, kept = 0;
+  bool whole = true;  // no page was missing: only then does this list take the place of the one saved on the card
   std::vector<std::string> mine;
   for (auto &m : store::listsSnapshot().myNodes) mine.push_back(m.first);
   for (int offset = 0, page = 0; page < 100; page++) {
@@ -582,18 +587,24 @@ static bool loadDirectory() {
         dirStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
         return false;
       }
+      whole = false;
       break;
     }
     Event *e = new Event();
     e->type = EV_NODES;
+    nodesSaveOpen(page ? "" : nodesHead());
     for (JsonObjectConst o : doc["nodes"].as<JsonArrayConst>()) {
       RawNode n = rawNode(o);
       if (!n.key.empty()) {
         got++;
-        if (keepNode(n, mine)) e->nodes.push_back(std::move(n));
+        if (keepNode(n, mine)) {
+          nodesSaveAdd(n);
+          e->nodes.push_back(std::move(n));
+        }
       }
       if ((got & 63) == 0) vTaskDelay(1);  // let the UI run between chunks
     }
+    nodesSaveClose(false);
     total += got;
     kept += (int)e->nodes.size();
     post(e);
@@ -629,6 +640,7 @@ static bool loadDirectory() {
     ws.loop();
     web::loop();
   }
+  nodesSaveClose(true, whole);
   Event *e = new Event();
   e->type = EV_DIR_DONE;
   post(e);
@@ -1300,6 +1312,12 @@ static void task(void *) {
                  false, false);
   }
   bool online = false, needCenter = true, needDir = true;
+  // The node list of the last run, from the card (3.1.51): on the map now, while CoreScope's is fetched again.
+  // Not in demo mode, and not in radio-only mode, where nothing of CoreScope's is shown.
+  if (!cfg.s.demo && !coreScopeOff()) {
+    int n = nodesLoad(nodesHead());
+    if (n >= 0) Serial.printf("[nodes] %d put back from the card, until CoreScope's list has loaded\n", n);
+  }
   uint32_t settleUntil = 0;  // after a change on the settings page: nothing is reloaded before this time
   uint32_t lastDir = 0, lastObs = 0, dirRetryAt = 0;
   int dirFails = 0;

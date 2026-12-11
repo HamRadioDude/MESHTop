@@ -136,9 +136,15 @@ static void task(void *) {
       // A C6 whose firmware is too old to say its version (0.0.0) doesn't answer Bluetooth commands: the
       // Bluetooth stack then retries for ever ("HCI wait for ack returned 19") and uses memory the Wi-Fi link
       // needs (4.0.0-alpha3 crashed that way). Leave Bluetooth off until the C6 is updated (STATUS).
+      // The C6 says its version a moment after the link comes up, and reads 0.0.0 until then: give it 15 s
+      // before believing that. (4.0.1 looked once, straight away, and said "too old" at every start; it then
+      // waited 5 s, looked again and went on, so Bluetooth worked, but the log line was wrong.)
       {
         uint32_t a = 0, b = 0, c = 0;
-        if (hostedIsInitialized()) hostedGetSlaveVersion(&a, &b, &c);
+        for (uint32_t t0 = millis(); hostedIsInitialized() && millis() - t0 < 15000; vTaskDelay(pdMS_TO_TICKS(250))) {
+          hostedGetSlaveVersion(&a, &b, &c);
+          if (a || b || c) break;
+        }
         if (!hostedIsInitialized() || (a == 0 && b == 0 && c == 0)) {
           static bool said = false;
           if (!said) Serial.println("[ble] the ESP32-C6's firmware is too old for Bluetooth (or the link isn't up): Bluetooth stays off. Update it from STATUS.");

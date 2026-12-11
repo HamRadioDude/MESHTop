@@ -60,7 +60,7 @@ static String select(const char *name, const char *label, const std::string &v, 
 }
 
 // Public CoreScope servers run by local meshes. Checked against MESHtop's API (Nov 2026; NashMesh,
-// NodakMesh, Michigan and Mesh Rheinland Dec 2026: node list, observers and channels).
+// NodakMesh, Michigan, Mesh Rheinland and Mayo Mesh Dec 2026: node list, observers and channels).
 static const std::vector<std::pair<const char *, const char *>> KNOWN_SERVERS = {
     {"https://corescope.chicagolandmesh.org", "Chicagoland Mesh (Chicago, IL)"},
     {"https://analyzer.cascadiamesh.org", "CascadiaMesh (Pacific Northwest: Portland, Eugene)"},
@@ -70,6 +70,7 @@ static const std::vector<std::pair<const char *, const char *>> KNOWN_SERVERS = 
     {"https://analyzer.nashme.sh", "NashMesh (Nashville, TN)"},
     {"https://mqtt.nodakmesh.org", "NodakMesh (North Dakota)"},
     {"https://analyzer.meshcore.cz", "MeshCore CZ (Czech Republic)"},
+    {"https://corescope.mayomesh.net", "Mayo Mesh (Ireland, Scotland, Isle of Man)"},
     {"https://corescope.meshrheinland.de", "Mesh Rheinland (Germany: Cologne, D\xC3\xBCsseldorf, Ruhr)"},
     {"https://core.eastmesh.au", "EastMesh (East Coast Australia)"},
 };
@@ -222,9 +223,13 @@ static void handleRoot() {
   h.reserve(14000);
   h += "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MESHtop</title>";
   h += CSS;
+#ifdef MESHTOP_BOARD_NAME
+  h += "</head><body><main><h1>MESH<span>top</span></h1><div class=h>" MESHTOP_BOARD_NAME " | v" SCOPETHING_VERSION " | ";
+#else  // Linux: the computer's own name for its board
   h += "</head><body><main><h1>MESH<span>top</span></h1><div class=h>";
   h += esc(boardName());
   h += " | v" SCOPETHING_VERSION " | ";
+#endif
   h += esc(store::statusSnapshot());
   h += "</div>";
   if (server.hasArg("saved")) h += "<p class=ok>Saved. The panel is applying your settings.</p>";
