@@ -44,6 +44,8 @@ enum : uint8_t {
   CMD_SEND_CONTROL_DATA = 55,  // v8+
   CMD_SET_PATH_HASH_MODE = 61,  // v10+ (firmware 1.14): {61, 0, mode}
   CMD_GET_STATS = 56,          // v8+, second byte = stats type
+  CMD_SET_DEFAULT_FLOOD_SCOPE = 63,  // firmware 1.15+: {63, name[31], key[16]}, or {63} alone for none
+  CMD_GET_DEFAULT_FLOOD_SCOPE = 64,
 
   RESP_OK = 0,
   RESP_ERR = 1,
@@ -62,6 +64,7 @@ enum : uint8_t {
   RESP_CHANNEL_MSG_RECV_V3 = 17,
   RESP_CHANNEL_INFO = 18,
   RESP_STATS = 24,  // v8+, second byte = stats type
+  RESP_DEFAULT_FLOOD_SCOPE = 28,  // {28, name[31], key[16]}, or {28} alone for none
 
   PUSH_ADVERT = 0x80,
   PUSH_PATH_UPDATED = 0x81,
@@ -965,6 +968,33 @@ void Companion::setPathHashSize(int bytes) {
            if (onChange) onChange();
          });
 }
+void Companion::setScope(const std::string &name0) {
+  if (scopeState < 0) return;
+  std::string name = name0;
+  while (!name.empty() && (name[0] == '#' || name[0] == ' ')) name.erase(0, 1);
+  while (!name.empty() && name.back() == ' ') name.pop_back();
+  name = name.substr(0, 30);
+  // a region's name is letters, digits and '-' (MeshCore's RegionMap). '$' names are private regions, which
+  // have a key of their own that can't be worked out from the name.
+  for (char ch : name)
+    if (!(ch == '-' || (ch >= '0' && ch <= '9') || (unsigned char)ch >= 'A')) {
+      toast(false, "A region name is letters, digits and - only");
+      return;
+    }
+  std::vector<uint8_t> f = {CMD_SET_DEFAULT_FLOOD_SCOPE};
+  if (!name.empty()) {
+    for (int i = 0; i < 31; i++) f.push_back(i < (int)name.size() ? (uint8_t)name[i] : 0);
+    std::string tag = "#" + name;  // the key of a public region: the first 16 bytes of SHA-256 of "#name"
+    uint8_t hsh[32];
+    sha256((const uint8_t *)tag.data(), tag.size(), hsh);
+    f.insert(f.end(), hsh, hsh + 16);
+  }
+  simple(f, name.empty() ? "Region scope cleared" : "Region scope set to " + name, "Your radio didn't accept that region", [this, name]() {
+    scope = name;
+    scopeState = name.empty() ? 0 : 1;
+    if (onChange) onChange();
+  });
+}
 void Companion::setLocation(bool share, double lat, double lon) {
   if (share) {
     std::vector<uint8_t> v = {CMD_SET_ADVERT_LATLON};
@@ -1497,6 +1527,8 @@ void Companion::frame(const uint8_t *d, size_t n) {
         fwVersion = cstr(d + 60, 20);
       }
       pathHashMode = (n >= 82 && d[81] <= 2) ? d[81] : -1;
+      scopeState = -1;  // asked for after the contacts: a radio without it answers with an error
+      scope.clear();
       done();
       break;
     case RESP_SELF_INFO:
@@ -1545,6 +1577,7 @@ void Companion::frame(const uint8_t *d, size_t n) {
         chanReadsLeft_ = maxChannels;
         for (int i = 0; i < maxChannels; i++) queue({{CMD_GET_CHANNEL, (uint8_t)i}, K_CHANNEL, i});
         queue({{CMD_GET_BATT_AND_STORAGE}, K_BATT});
+        queue({{CMD_GET_DEFAULT_FLOOD_SCOPE}, K_SCOPE});  // a radio without it (before 1.15) answers with an error
         syncNow();
       }
       if (onChange) onChange();
@@ -1576,6 +1609,12 @@ void Companion::frame(const uint8_t *d, size_t n) {
     case RESP_CURR_TIME:
       if (n >= 5 && onRadioTime) onRadioTime(u32(d + 1));
       done();
+      break;
+    case RESP_DEFAULT_FLOOD_SCOPE:
+      scope = n >= 32 ? cstr(d + 1, 31) : "";
+      scopeState = scope.empty() ? 0 : 1;
+      done();
+      if (onChange) onChange();
       break;
     case RESP_BATT_AND_STORAGE:
       if (n >= 3) battMv = d[1] | d[2] << 8;

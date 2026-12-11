@@ -212,6 +212,12 @@ class Companion {
   // Path hash size the radio uses for what it sends: 0 = 1 byte, 1 = 2 bytes, 2 = 3 bytes.
   // -1: the radio's firmware doesn't report it (older than 1.14), so the setting is hidden.
   int pathHashMode = -1;
+  // Region scope (3.1.51): the radio's "default scope", the region it marks everything it sends by flood with,
+  // so that repeaters which only pass on their own region's traffic pass it on. The radio keeps it itself
+  // (firmware 1.15+). -1: the radio's firmware doesn't have it, so the setting is hidden; 0: none set; 1: set.
+  int scopeState = -1;
+  std::string scope;  // the region's name, without the '#'
+  void setScope(const std::string &name);  // "" = none
   int fwCode = 0;  // FIRMWARE_VER_CODE from the device query (stats and discovery need 8+)
   RadioStats stats;
   bool statsUnsupported = false;
@@ -318,7 +324,7 @@ class Companion {
  private:
   enum Kind : uint8_t {
     K_QUERY, K_APPSTART, K_TIME, K_CONTACTS, K_CHANNEL, K_SYNC, K_SEND_CH, K_SEND_DM, K_ADVERT, K_BATT,
-    K_SIMPLE, K_SET_CHANNEL, K_LOGIN, K_STATUS, K_TRACE, K_STATS, K_DISCOVER, K_NEIGH, K_CLI, K_PATHDISC, K_GETTIME
+    K_SIMPLE, K_SET_CHANNEL, K_LOGIN, K_STATUS, K_TRACE, K_STATS, K_DISCOVER, K_NEIGH, K_CLI, K_PATHDISC, K_GETTIME, K_SCOPE
   };
   struct Cmd {
     std::vector<uint8_t> bytes;
