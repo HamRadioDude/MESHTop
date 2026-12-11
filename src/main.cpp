@@ -900,8 +900,12 @@ void setup() {
   Serial.begin(115200);
   // Note: no global PSRAM malloc threshold. Wi-Fi/lwIP/WPA must stay in internal RAM on this build;
   // big app data is put in PSRAM explicitly (PStr, ExtAlloc, LVGL hooks, JSON allocator).
+#ifdef MESHTOP_BOARD_NAME
+  Serial.println("\nMESHtop v" SCOPETHING_VERSION " for " MESHTOP_BOARD_NAME);
+#else  // Linux: the computer's own name for its board
   Serial.print("\nMESHtop v" SCOPETHING_VERSION " for ");
   Serial.println(boardName());
+#endif
   {  // why the panel started: the first thing to look for in a log file after "it restarted by itself"
     const char *why = "unknown";
     switch (esp_reset_reason()) {
@@ -1045,13 +1049,16 @@ void loop() {
   lpMark(LP_DEMO, lp);
 #if CONFIG_IDF_TARGET_ESP32P4
   {  // once the link to the ESP32-C6 is up, say which firmware each side runs: a mismatch is the first suspect
+    // The C6's own version arrives a moment after the link is up (0.0.0 until then): wait for it, up to 20 s
     static bool said = false;
+    static uint32_t upSince = 0;
     if (!said && hostedIsInitialized()) {
-      said = true;
+      if (!upSince) upSince = st::stamp(millis());
       uint32_t a = 0, b = 0, c = 0, x = 0, y = 0, z = 0;
       hostedGetHostVersion(&a, &b, &c);
       hostedGetSlaveVersion(&x, &y, &z);
-      Serial.printf("[c6] link to the ESP32-C6 is up: this side %u.%u.%u, the C6's firmware %u.%u.%u (%s)\n", (unsigned)a, (unsigned)b,
+      said = x || y || z || millis() - upSince > 20000;
+      if (said) Serial.printf("[c6] link to the ESP32-C6 is up: this side %u.%u.%u, the C6's firmware %u.%u.%u (%s)\n", (unsigned)a, (unsigned)b,
                     (unsigned)c, (unsigned)x, (unsigned)y, (unsigned)z, hostedGetSlaveTargetName());
     }
   }
