@@ -1639,7 +1639,10 @@ static void loginPrompt(const std::string &key) {
   RContact *c = R() ? R()->contactByPrefix(key) : nullptr;
   if (!c) return;
   std::string k = key;
-  prompt("Log in to " + c->name, "Leave empty to log in as a guest. Owners use the admin password.", "", 15, "Log in", [k](const std::string &pw) {
+  // Up to 31 characters can be typed, as in the phone app (issue #25). MeshCore itself uses only the first 15: the
+  // radio sends no more and a repeater keeps no more (StrHelper::strncpy into password[16]), so a longer password
+  // set on a repeater is its first 15 characters. Until 3.1.52 the box stopped at 15, which looked like a fault.
+  prompt("Log in to " + c->name, "Leave empty to log in as a guest. Owners use the admin password. MeshCore uses only the first 15 characters.", "", 31, "Log in", [k](const std::string &pw) {
     if (R()) R()->login(k, pw);
     return true;
   });
