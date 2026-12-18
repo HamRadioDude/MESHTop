@@ -289,6 +289,9 @@ static void handleRoot() {
                {"CET-1CEST,M3.5.0,M10.5.0/3", "Central Europe"},
                {"AEST-10AEDT,M10.1.0,M4.1.0/3", "Australia East"},
                {"UTC0", "UTC"}});
+  h += select("wifitx", "Wi-Fi transmit power", s.wifiTx, {{"full", "Full (19.5 dBm)"}, {"15", "15 dBm"}, {"11", "11 dBm"}, {"8.5", "8.5 dBm"}});
+  h += "<p class=h>Leave it on Full unless the picture jitters at high brightness: on some panels the power drawn for Wi-Fi "
+       "disturbs the screen, and less of it helps. Lower power reaches less far, so try 15 first.</p>";
   h += "<h2>LOG</h2>";
   h += check("logsd", "Keep a log on the SD card", s.logToSd);
   h += "<p class=h>What the panel is doing, written to the memory card as it runs, in two files of about 1 MB (some hours each). "
@@ -347,6 +350,7 @@ static void handleSave() {
   s.alertNewNodes = server.hasArg("alnew");
   s.alertSound = server.hasArg("sound");
   s.logToSd = server.hasArg("logsd");
+  if (server.hasArg("wifitx")) s.wifiTx = arg("wifitx");
   c.brightness = argInt("bright", c.brightness, 10, 100);
   s.idleMin = argInt("ambient", s.idleMin, 0, 240);
   s.dimMode = arg("dim");

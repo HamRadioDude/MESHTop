@@ -13,6 +13,7 @@
 #include <NetworkClientSecure.h>
 #include <WebSocketsClient.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <WiFiManager.h>
 #include <Preferences.h>
 #include <nvs.h>
@@ -912,6 +913,23 @@ static const char *reasonText(int r) {
     default: return "connection failed";
   }
 }
+// The Wi-Fi transmit power the settings page asks for (3.1.52), in quarter dBm, 0 = the driver's own. Set once the
+// panel has its address, and again when the setting changes. Never above what joining the network needed: a
+// network that only took the panel at reduced power (lowTxSaved) keeps that.
+static std::atomic<int> wifiTxWanted{0};
+static int wifiTxQuarter(const std::string &s) { return s == "15" ? 60 : s == "11" ? 44 : s == "8.5" ? 34 : 0; }
+static bool lowTxSaved();
+static void applyWifiTx(const char *why) {
+  int want = wifiTxWanted.load();
+  int8_t now = 0;
+  esp_wifi_get_max_tx_power(&now);
+  int set = want ? want : (lowTxSaved() ? 34 : 78);
+  if (want && lowTxSaved()) set = std::min(set, 34);
+  if (set != now) WiFi.setTxPower((wifi_power_t)set);
+  esp_wifi_get_max_tx_power(&now);
+  Serial.printf("[wifi] transmit power %.1f dBm (%s)\n", now / 4.0, why);
+}
+
 static void onWifiEvent(arduino_event_id_t ev, arduino_event_info_t info) {
   if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
     int r = info.wifi_sta_disconnected.reason;
@@ -922,6 +940,7 @@ static void onWifiEvent(arduino_event_id_t ev, arduino_event_info_t info) {
   } else if (ev == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
     Serial.printf("[wifi] got IP %s\n", WiFi.localIP().toString().c_str());
     lastReason = 0;
+    if (wifiTxWanted.load()) applyWifiTx("the setting");
   }
 }
 static void wifiStatus(const std::string &t, bool ok, bool trying) {
@@ -1354,6 +1373,7 @@ static void task(void *) {
           if (!doWifiConnect(wr->a, wr->b, portal)) startPortal(portal);
         } else if (wr->type == RQ_CONFIG) {
           cfg = wr->cfg;
+          wifiTxWanted = wifiTxQuarter(cfg.s.wifiTx);
           activeGen = wr->dataGen;
           if (coreScopeOff() && !cfg.s.demo) {  // "Use without Wi-Fi (radio only)": close the setup hotspot
             Serial.println("[wifi] radio only chosen: closing the setup hotspot, staying offline");
@@ -1429,7 +1449,10 @@ static void task(void *) {
         bool serverChanged = r->cfg.s.server != cfg.s.server || r->cfg.s.demo != cfg.s.demo || r->cfg.s.useCoreScope != cfg.s.useCoreScope;
         bool areaChanged = r->cfg.s.area != cfg.s.area || r->cfg.s.radiusMi != cfg.s.radiusMi;  // either one: reload nodes near you
         bool tzChanged = r->cfg.tz != cfg.tz;
+        bool txChanged = r->cfg.s.wifiTx != cfg.s.wifiTx;
         cfg = r->cfg;
+        wifiTxWanted = wifiTxQuarter(cfg.s.wifiTx);
+        if (txChanged && WiFi.status() == WL_CONNECTED) applyWifiTx("setting changed");
         activeGen = r->dataGen;
         // A change made on the settings page: the browser is still being answered, and loads the page again
         // straight away. Starting the look-up of the area, the new live feed and the node list in that same
@@ -1615,6 +1638,7 @@ static void task(void *) {
 
 void start(const store::DeviceCfg &c) {
   cfg = c;
+  wifiTxWanted = wifiTxQuarter(cfg.s.wifiTx);
   hasCarto = !cfg.cartoKey.empty();
   cartoDay = cfg.cartoDay;
   ensureQueues();
