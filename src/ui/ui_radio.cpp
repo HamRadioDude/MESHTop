@@ -11,6 +11,7 @@
 
 #include "ui_int.h"
 #include "core/textfix.h"
+#include "core/kblayouts.h"
 
 namespace ui {
 using namespace st;
@@ -275,6 +276,311 @@ static void promptTextChanged(lv_event_t *) {
   busy = false;
   promptCountShow();
 }
+// The keyboard layouts (Settings, "Keyboard layout"; the table is in core/kblayouts.h). Each layout is built once,
+// when it is first used, and kept: LVGL's button matrix points at the key texts, not copies of them, and LVGL keeps
+// one map per keyboard mode for all keyboards, so the message box and Find share it.
+struct KbBuilt {
+  std::string id;
+  std::vector<std::string> keys;                 // reserved before filling: the maps point into it
+  std::vector<const char *> lc, uc, caps;        // lower case, upper case for one letter, caps lock
+  std::vector<lv_buttonmatrix_ctrl_t> ctrl;      // the same for all three
+};
+static std::vector<KbBuilt *> kbBuilt;
+static const KbBuilt &kbBuild(const std::string &id) {
+  const KbLayout &L = kbLayout(id);
+  for (KbBuilt *b : kbBuilt)
+    if (b->id == L.id) return *b;
+  KbBuilt *b = new KbBuilt;
+  b->id = L.id;
+  b->keys.reserve(4 * 60);
+  auto key = [&](const std::string &k) { b->keys.push_back(k); return b->keys.back().c_str(); };
+  auto ctl = [&](lv_buttonmatrix_ctrl_t c) { b->ctrl.push_back(c); };
+  auto all = [&](const char *lc, const char *uc, const char *caps) { b->lc.push_back(lc); b->uc.push_back(uc); b->caps.push_back(caps); };
+  const int width[3] = {4, 3, 1};  // as in LVGL's own maps
+  for (int r = 0; r < 3; r++) {
+    if (r == 0) { all("1#", "1#", "1#"); ctl(LV_KEYBOARD_CTRL_BUTTON_FLAGS | 5); }
+    if (r == 1) { all("ABC", "abc", "ABC"); ctl(LV_KEYBOARD_CTRL_BUTTON_FLAGS | 6); }  // caps lock: ABC, arrow drawn strong
+    for (const char *p = L.rows[r]; *p;) {
+      uint32_t cp;
+      std::string k = kbNextKey(p, &cp);
+      const char *lo = key(k), *up = key(kbUpper(k, cp));
+      all(lo, up, up);
+      ctl((lv_buttonmatrix_ctrl_t)(LV_BUTTONMATRIX_CTRL_POPOVER | width[r] | (kbIsLetter(cp) ? 0 : LV_BUTTONMATRIX_CTRL_CHECKED) |
+                                   (kbMoreList(L, lo).empty() ? 0 : LV_BUTTONMATRIX_CTRL_NO_REPEAT | LV_BUTTONMATRIX_CTRL_CLICK_TRIG)));
+      // a key with more letters types when let go, not when touched: held, it shows them instead
+    }
+    if (r == 0) { all(LV_SYMBOL_BACKSPACE, LV_SYMBOL_BACKSPACE, LV_SYMBOL_BACKSPACE); ctl(LV_BUTTONMATRIX_CTRL_CHECKED | 7); }
+    if (r == 1) { all(LV_SYMBOL_NEW_LINE, LV_SYMBOL_NEW_LINE, LV_SYMBOL_NEW_LINE); ctl(LV_BUTTONMATRIX_CTRL_CHECKED | 7); }
+    all("\n", "\n", "\n");
+  }
+  all(LV_SYMBOL_KEYBOARD, LV_SYMBOL_CLOSE, LV_SYMBOL_CLOSE); ctl(LV_KEYBOARD_CTRL_BUTTON_FLAGS | 2);
+  all(LV_SYMBOL_LEFT, LV_SYMBOL_LEFT, LV_SYMBOL_LEFT); ctl(LV_BUTTONMATRIX_CTRL_CHECKED | 2);
+  all(" ", " ", " "); ctl(6);
+  all(LV_SYMBOL_RIGHT, LV_SYMBOL_RIGHT, LV_SYMBOL_RIGHT); ctl(LV_BUTTONMATRIX_CTRL_CHECKED | 2);
+  all(LV_SYMBOL_OK, LV_SYMBOL_OK, LV_SYMBOL_OK); ctl(LV_KEYBOARD_CTRL_BUTTON_FLAGS | 2);
+  all("", "", "");
+  kbBuilt.push_back(b);
+  return *b;
+}
+
+// More letters behind a key (core/kblayouts.h): hold it and they come up in a row above it. Slide onto one and let
+// go, or let go and tap one; a tap anywhere else closes the row.
+static lv_obj_t *moreBack = nullptr, *moreRow = nullptr, *moreKb = nullptr;
+static std::vector<std::string> moreKeys;
+static std::vector<const char *> moreMap;
+static int moreHover = -1;
+static void kbLowerMode(lv_obj_t *kb);
+static bool kbCapsLock = false;
+static void moreClose() {
+  if (moreBack) lv_obj_delete(moreBack);
+  moreBack = moreRow = moreKb = nullptr;
+  moreHover = -1;
+}
+static void moreType(int i) {  // the letter goes in as if its key had been tapped
+  lv_obj_t *kb = moreKb;
+  if (!kb || i < 0 || i >= (int)moreKeys.size()) return;
+  std::string k = moreKeys[i];
+  const bool oneCapital = lv_keyboard_get_mode(kb) == LV_KEYBOARD_MODE_TEXT_UPPER && !kbCapsLock;
+  moreClose();
+  if (lv_obj_t *ta = lv_keyboard_get_textarea(kb)) lv_textarea_add_text(ta, k.c_str());
+  if (oneCapital) kbLowerMode(kb);
+}
+static int moreAt(lv_point_t p) {  // the letter in the row under p, or -1
+  if (!moreRow) return -1;
+  lv_area_t a;
+  lv_obj_get_coords(moreRow, &a);
+  if (p.y < a.y1 - 20 || p.y > a.y2 + 20 || p.x < a.x1 || p.x > a.x2) return -1;
+  int n = (int)moreKeys.size();
+  return std::min(n - 1, (int)((p.x - a.x1) * n / std::max(1, (int)lv_area_get_width(&a))));
+}
+static void moreShowHover(int i) {
+  if (!moreRow || i == moreHover) return;
+  moreHover = i;
+  lv_buttonmatrix_clear_button_ctrl_all(moreRow, LV_BUTTONMATRIX_CTRL_CHECKED);
+  if (i >= 0) lv_buttonmatrix_set_button_ctrl(moreRow, i, LV_BUTTONMATRIX_CTRL_CHECKED);
+}
+static bool moreOpen(lv_obj_t *kb, uint32_t id) {
+  const char *key = lv_buttonmatrix_get_button_text(kb, id);
+  const std::vector<std::string> more = kbMoreList(kbLayout(M->cfg.kbLayout), key);
+  if (more.empty()) return false;
+  moreClose();
+  const bool upper = lv_keyboard_get_mode(kb) == LV_KEYBOARD_MODE_TEXT_UPPER;
+  moreKeys.clear();
+  for (const std::string &k : more) {
+    const char *p = k.c_str();
+    uint32_t cp;
+    kbNextKey(p, &cp);
+    moreKeys.push_back(upper ? kbUpper(k, cp) : k);
+  }
+  moreMap.clear();
+  for (auto &k : moreKeys) moreMap.push_back(k.c_str());
+  moreMap.push_back("");
+  moreKb = kb;
+  moreBack = lv_obj_create(lv_layer_top());  // a tap outside the row closes it
+  lv_obj_remove_style_all(moreBack);
+  lv_obj_set_size(moreBack, SCR_W, SCR_H);
+  lv_obj_add_flag(moreBack, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(moreBack, [](lv_event_t *) { moreClose(); }, LV_EVENT_CLICKED, nullptr);
+  moreRow = lv_buttonmatrix_create(moreBack);
+  lv_buttonmatrix_set_map(moreRow, moreMap.data());
+  for (size_t i = 0; i < moreKeys.size(); i++) lv_buttonmatrix_set_button_ctrl(moreRow, i, LV_BUTTONMATRIX_CTRL_NO_REPEAT);
+  const int w = 64 * (int)moreKeys.size() + 8, h = 72;
+  const lv_area_t btn = ((lv_buttonmatrix_t *)kb)->button_areas[id];
+  lv_area_t kbA;
+  lv_obj_get_coords(kb, &kbA);
+  int cx = kbA.x1 + (btn.x1 + btn.x2) / 2, y = kbA.y1 + btn.y1 - h - 6;
+  if (y < 0) y = kbA.y1 + btn.y2 + 6;
+  lv_obj_set_size(moreRow, w, h);
+  lv_obj_set_pos(moreRow, std::max(0, std::min(SCR_W - w, cx - w / 2)), y);
+  lv_obj_set_style_bg_color(moreRow, lv_color_hex(C_BG), 0);
+  lv_obj_set_style_border_color(moreRow, lv_color_hex(C_ACC), 0);
+  lv_obj_set_style_border_width(moreRow, 2, 0);
+  lv_obj_set_style_pad_all(moreRow, 4, 0);
+  lv_obj_set_style_pad_gap(moreRow, 4, 0);
+  lv_obj_set_style_text_font(moreRow, F24, 0);
+  lv_obj_set_style_bg_color(moreRow, lv_color_hex(C_BTN), LV_PART_ITEMS);
+  lv_obj_set_style_bg_opa(moreRow, LV_OPA_COVER, LV_PART_ITEMS);
+  lv_obj_set_style_border_width(moreRow, 0, LV_PART_ITEMS);
+  lv_obj_set_style_radius(moreRow, 6, LV_PART_ITEMS);
+  lv_obj_set_style_text_color(moreRow, lv_color_hex(C_TEXT), LV_PART_ITEMS);
+  lv_obj_set_style_bg_color(moreRow, lv_color_hex(C_ACC), LV_PART_ITEMS | LV_STATE_CHECKED);
+  lv_obj_set_style_text_color(moreRow, lv_color_hex(T.onAcc), LV_PART_ITEMS | LV_STATE_CHECKED);
+  lv_obj_set_style_bg_color(moreRow, lv_color_hex(C_ACC), LV_PART_ITEMS | LV_STATE_PRESSED);
+  lv_obj_add_event_cb(moreRow, [](lv_event_t *e) {
+    uint32_t i = lv_buttonmatrix_get_selected_button((lv_obj_t *)lv_event_get_target(e));
+    if (i != LV_BUTTONMATRIX_BUTTON_NONE) moreType((int)i);
+  }, LV_EVENT_VALUE_CHANGED, nullptr);
+  return true;
+}
+// the language's own letter behind a key (ß on s in German), small in its top right corner; and the shift arrow
+static void moreHint(lv_event_t *e) {
+  lv_obj_t *kb = (lv_obj_t *)lv_event_get_current_target(e);
+  lv_draw_task_t *t = lv_event_get_draw_task(e);
+  lv_draw_dsc_base_t *base = (lv_draw_dsc_base_t *)t->draw_dsc;
+  if (base->part != LV_PART_ITEMS) return;
+  const lv_keyboard_mode_t mode = lv_keyboard_get_mode(kb);
+  if (mode != LV_KEYBOARD_MODE_TEXT_LOWER && mode != LV_KEYBOARD_MODE_TEXT_UPPER) return;
+  const char *txt = lv_buttonmatrix_get_button_text(kb, base->id1);
+  const bool shift = txt && (!strcmp(txt, "ABC") || !strcmp(txt, "abc"));
+  if (lv_draw_task_get_label_dsc(t)) {  // the shift key's text moves right, to make room for the arrow
+    if (shift) { t->area.x1 += 13; t->area.x2 += 13; }
+    return;
+  }
+  lv_draw_fill_dsc_t *fill = lv_draw_task_get_fill_dsc(t);
+  if (!fill) return;
+  if (shift) {  // the arrow as on a phone: outline (lower case), filled (one capital), filled with a bar (caps lock)
+    const bool caps = mode == LV_KEYBOARD_MODE_TEXT_UPPER && kbCapsLock, filled = mode == LV_KEYBOARD_MODE_TEXT_UPPER;
+    const lv_color_t ink = lv_color_hex(C_TEXT);
+    if (caps) fill->color = lv_color_mix(ink, fill->color, 48);  // the key lights up a little
+    const int32_t x = t->area.x1 + 10, y = (t->area.y1 + t->area.y2) / 2 - (caps ? 3 : 0);
+    // the arrow: tip (x+9, y-10), head from x to x+18 at y+1, stem x+5..x+13 down to y+9
+    const lv_point_precise_t pts[] = {{x + 9, y - 10}, {x + 18, y + 1}, {x + 13, y + 1}, {x + 13, y + 9},
+                                      {x + 5, y + 9},  {x + 5, y + 1},  {x, y + 1}};
+    if (filled) {
+      lv_draw_triangle_dsc_t tri;
+      lv_draw_triangle_dsc_init(&tri);
+      tri.bg_color = ink;
+      tri.p[0] = pts[0];
+      tri.p[1] = pts[1];
+      tri.p[2] = pts[6];
+      lv_draw_triangle(base->layer, &tri);
+      lv_draw_rect_dsc_t r;
+      lv_draw_rect_dsc_init(&r);
+      r.bg_color = ink;
+      lv_area_t stem = {x + 5, y, x + 13, y + 9};
+      lv_draw_rect(base->layer, &r, &stem);
+      if (caps) {
+        lv_area_t bar = {x + 4, y + 12, x + 14, y + 14};
+        lv_draw_rect(base->layer, &r, &bar);
+      }
+    } else {
+      lv_draw_line_dsc_t l;
+      lv_draw_line_dsc_init(&l);
+      l.color = ink;
+      l.width = 2;
+      l.round_start = l.round_end = 1;
+      for (int i = 0; i < 7; i++) {
+        l.p1 = pts[i];
+        l.p2 = pts[(i + 1) % 7];
+        lv_draw_line(base->layer, &l);
+      }
+    }
+    return;
+  }
+  std::string k = kbHint(kbLayout(M->cfg.kbLayout), lv_buttonmatrix_get_button_text(kb, base->id1));
+  if (k.empty()) return;
+  if (mode == LV_KEYBOARD_MODE_TEXT_UPPER) {
+    const char *p = k.c_str();
+    uint32_t cp;
+    kbNextKey(p, &cp);
+    k = kbUpper(k, cp);
+  }
+  lv_draw_label_dsc_t d;
+  lv_draw_label_dsc_init(&d);
+  d.font = F14;
+  d.color = lv_color_hex(C_DIM);
+  d.text = k.c_str();
+  d.text_local = 1;  // copied: `k` is gone before it is drawn
+  d.align = LV_TEXT_ALIGN_RIGHT;
+  lv_area_t a = t->area;
+  a.x2 -= 5;
+  a.x1 = a.x2 - 24;
+  a.y1 += 2;
+  a.y2 = a.y1 + 18;
+  lv_draw_label(base->layer, &d, &a);
+}
+int moreOpenForTest(int *x1, int *y, int *keyW) {
+  if (!moreRow) return 0;
+  lv_area_t a;
+  lv_obj_get_coords(moreRow, &a);
+  *x1 = a.x1;
+  *y = (a.y1 + a.y2) / 2;
+  *keyW = lv_area_get_width(&a) / (int)moreKeys.size();
+  return (int)moreKeys.size();
+}
+
+// Shift as on a phone: ABC gives one capital, then the keyboard is back to lower case. Tapping it twice quickly, or
+// holding it, is caps lock (the key then shows an arrow) until it is tapped again.
+static bool kbSkipRelease = false;
+static uint32_t kbShiftAt = 0;
+static void kbUpperMode(lv_obj_t *kb, bool caps) {
+  const KbBuilt &b = kbBuild(M->cfg.kbLayout);
+  kbCapsLock = caps;
+  lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_UPPER, (const char **)(caps ? b.caps : b.uc).data(), b.ctrl.data());
+  lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_UPPER);
+}
+static void kbLowerMode(lv_obj_t *kb) {
+  moreClose();
+  kbCapsLock = false;
+  lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+}
+void keyboardApply(lv_obj_t *kb) {  // the maps are LVGL's for all keyboards; `kb` shows them now
+  const KbBuilt &b = kbBuild(M->cfg.kbLayout);
+  kbCapsLock = false;
+  lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_LOWER, (const char **)b.lc.data(), b.ctrl.data());
+  lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_UPPER, (const char **)b.uc.data(), b.ctrl.data());
+}
+void keyboardLayoutChanged() {  // the Find keyboard picks the maps up when it opens
+  if (promptKb) keyboardApply(promptKb);
+}
+// a key on a letter page, for both keyboards; LVGL's handler does the rest
+void keyboardKey(lv_event_t *e) {
+  lv_obj_t *kb = (lv_obj_t *)lv_event_get_current_target(e);
+  if (kbSkipRelease) { kbSkipRelease = false; return; }  // the release after holding shift
+  uint32_t id = lv_buttonmatrix_get_selected_button(kb);
+  if (id == LV_BUTTONMATRIX_BUTTON_NONE) return;
+  const char *txt = lv_buttonmatrix_get_button_text(kb, id);
+  if (!txt) return;
+  const bool upper = lv_keyboard_get_mode(kb) == LV_KEYBOARD_MODE_TEXT_UPPER;
+  if (!strcmp(txt, "ABC")) {
+    if (upper && kbCapsLock) kbLowerMode(kb);  // caps lock off
+    else { kbUpperMode(kb, false); kbShiftAt = lv_tick_get(); }
+    return;
+  }
+  if (!strcmp(txt, "abc") && upper) {
+    if (lv_tick_elaps(kbShiftAt) < 400) kbUpperMode(kb, true);  // tapped twice
+    else kbLowerMode(kb);
+    return;
+  }
+  lv_keyboard_def_event_cb(e);
+  // one capital typed: back to lower case (not for the keys that only move, delete or switch pages)
+  const bool typed = (unsigned char)txt[0] != 0xEF && strcmp(txt, "1#");
+  if (upper && !kbCapsLock && typed && lv_keyboard_get_mode(kb) == LV_KEYBOARD_MODE_TEXT_UPPER) kbLowerMode(kb);
+}
+void keyboardSetup(lv_obj_t *kb) {
+  lv_obj_add_event_cb(kb, [](lv_event_t *) { kbSkipRelease = false; moreClose(); }, LV_EVENT_PRESSED, nullptr);
+  lv_obj_add_event_cb(kb, [](lv_event_t *e) {  // held: caps lock on shift, more letters on a letter
+    lv_obj_t *kb = (lv_obj_t *)lv_event_get_current_target(e);
+    uint32_t id = lv_buttonmatrix_get_selected_button(kb);
+    const char *txt = id == LV_BUTTONMATRIX_BUTTON_NONE ? nullptr : lv_buttonmatrix_get_button_text(kb, id);
+    if (!txt || lv_keyboard_get_mode(kb) > LV_KEYBOARD_MODE_TEXT_UPPER) return;
+    if (!strcmp(txt, "ABC") || !strcmp(txt, "abc")) {
+      kbUpperMode(kb, true);
+      kbSkipRelease = true;
+    } else if (moreOpen(kb, id)) kbSkipRelease = true;
+  }, LV_EVENT_LONG_PRESSED, nullptr);
+  lv_obj_add_event_cb(kb, [](lv_event_t *e) {  // sliding onto the row
+    lv_obj_t *kb = (lv_obj_t *)lv_event_get_current_target(e);
+    if (!moreRow || moreKb != kb) return;
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    moreShowHover(moreAt(p));
+  }, LV_EVENT_PRESSING, nullptr);
+  lv_obj_add_event_cb(kb, [](lv_event_t *e) {  // let go on a letter of the row: that one
+    lv_obj_t *kb = (lv_obj_t *)lv_event_get_current_target(e);
+    if (moreRow && moreKb == kb && moreHover >= 0) moreType(moreHover);
+  }, LV_EVENT_RELEASED, nullptr);
+  lv_obj_remove_flag(kb, LV_OBJ_FLAG_SCROLL_CHAIN);  // sliding up to the row must not scroll what is behind
+  if (!T.dark) {  // day: the white keys on the light keyboard need an edge to be seen
+    lv_obj_set_style_border_width(kb, 1, LV_PART_ITEMS);
+    lv_obj_set_style_border_color(kb, lv_color_hex(T.btnBorder), LV_PART_ITEMS);
+    lv_obj_set_style_border_opa(kb, LV_OPA_COVER, LV_PART_ITEMS);
+  }
+  lv_obj_add_flag(kb, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
+  lv_obj_add_event_cb(kb, moreHint, LV_EVENT_DRAW_TASK_ADDED, nullptr);
+}
+bool capsLockForTest() { return kbCapsLock; }
+
 static void promptKey(lv_event_t *e) {
   lv_obj_t *kb = (lv_obj_t *)lv_event_get_target(e);
   uint32_t id = lv_buttonmatrix_get_selected_button(kb);
@@ -292,8 +598,8 @@ static void promptKey(lv_event_t *e) {
     return;
   }
   const char *txt = lv_buttonmatrix_get_button_text(kb, id);
-  if (txt && !strcmp(txt, LV_SYMBOL_BACKSPACE)) promptDeleteBack();
-  else lv_keyboard_def_event_cb(e);
+  if (txt && !strcmp(txt, LV_SYMBOL_BACKSPACE) && !kbSkipRelease) promptDeleteBack();
+  else keyboardKey(e);
 }
 static void promptEmojiKeys(lv_event_t *) {
   if (emojiKeys) lv_keyboard_set_mode(promptKb, (lv_keyboard_mode_t)((int)LV_KEYBOARD_MODE_USER_1 + emojiPage));
@@ -306,7 +612,7 @@ static void prompt(const std::string &title, const std::string &hint, const std:
   promptMax = maxLen;
   lv_textarea_set_max_length(promptTa, maxLen);
   lv_textarea_set_text(promptTa, initial.c_str());
-  lv_keyboard_set_mode(promptKb, LV_KEYBOARD_MODE_TEXT_LOWER);
+  kbLowerMode(promptKb);
   if (!emojiKeys) emoji = false;  // no memory for the emoji pages: the plain message box
   hide(promptCount, !emoji);
   promptCountShow();
@@ -399,6 +705,8 @@ static void buildOverlays(lv_obj_t *scr) {
   lv_obj_set_style_text_font(promptKb, F18, 0);
   if (emojiKeysInit())
     for (int p = 0; p < 4; p++) lv_keyboard_set_map(promptKb, (lv_keyboard_mode_t)((int)LV_KEYBOARD_MODE_USER_1 + p), emojiKeys->map[p], emojiKeys->ctrl[p]);
+  keyboardApply(promptKb);
+  keyboardSetup(promptKb);
   lv_keyboard_set_mode(promptKb, LV_KEYBOARD_MODE_TEXT_LOWER);
   lv_obj_remove_event_cb(promptKb, lv_keyboard_def_event_cb);  // ours first: emoji pages, and backspace over an emoji
   lv_obj_add_event_cb(promptKb, promptKey, LV_EVENT_VALUE_CHANGED, nullptr);

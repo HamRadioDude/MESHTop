@@ -45,7 +45,7 @@ Helped and not listed here, or listed and would rather not be? Open an issue or 
 | [WiFiManager](https://github.com/tzapu/WiFiManager) | MIT |
 | [Arduino-ESP32](https://github.com/espressif/arduino-esp32) core, via [pioarduino](https://github.com/pioarduino/platform-espressif32) | LGPL-2.1 (core), Apache-2.0 (platform) |
 | [ESP-IDF](https://github.com/espressif/esp-idf) v5.5 (rebuilt with the settings below; its FatFs with exFAT switched on) | Apache-2.0 (FatFs: ChaN's BSD-style licence) |
-| Montserrat font (as shipped with LVGL) | SIL Open Font License 1.1 |
+| Montserrat font (as shipped with LVGL; `src/ui/font_latin_NN.c` holds the Latin-1 letters with accents, made from it with lv_font_conv) | SIL Open Font License 1.1 |
 
 ## Artwork compiled into the firmware
 
