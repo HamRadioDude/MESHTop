@@ -143,6 +143,9 @@ struct Settings {
   bool phoneMode = false;        // leave messages in the radio's inbox for the phone app
   bool alertSound = true;
   bool logToSd = true;  // keep the log on the SD card too (the settings page hands it out)
+  // Wi-Fi transmit power (3.1.52): "full" (the driver's own, 19.5 dBm) | "15" | "11" | "8.5" dBm. Lower draws less
+  // power in each burst; on some panels full brightness plus Wi-Fi made the picture jitter (issue #23).
+  std::string wifiTx = "full";
   bool demo = false;
   std::string mutedChannels;  // comma list of channel names that never alert (CoreScope chatter and your radio alike)
   // Chats that are not written to the SD card (v3.1.30): comma list of "c:<channel name>" and "d:<first 12

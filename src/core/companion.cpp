@@ -241,6 +241,8 @@ void Companion::tick() {
         if (c.msgIndex < cv->msgs.size()) cv->msgs[c.msgIndex].status = MS_FAILED;
     if (!c.errMsg.empty()) toast(false, c.errMsg + " (radio didn't answer)");
     done();
+    // the last command of the start-up sync went unanswered: carry on as ready rather than stay on "Syncing"
+    if (state == R_SYNCING && outbox_.empty() && !inFlight_) setState(R_READY, "Connected");
   }
   for (auto &c : convs)
     for (auto &m : c.msgs)
@@ -276,7 +278,8 @@ void Companion::tick() {
     if ((r.second.waitingLogin || r.second.waitingStatus) && t - r.second.at > 30000) {
       bool wasLogin = r.second.waitingLogin;
       r.second.waitingLogin = r.second.waitingStatus = false;
-      toast(false, wasLogin ? "No answer to the login. The repeater may be out of range." : "No status reply. Try again in a minute.");
+      toast(false, wasLogin ? "No answer to the login. A repeater doesn't answer a wrong password, so check it; or it may be out of range."
+                            : "No status reply. Try again in a minute.");
       if (onChange) onChange();
     }
   }
@@ -650,7 +653,7 @@ void Companion::login(const std::string &key, const std::string &password) {
   c.key = key;
   c.bytes = {CMD_SEND_LOGIN};
   putKey(c.bytes, key);
-  for (char ch : password.substr(0, 15)) c.bytes.push_back((uint8_t)ch);
+  for (char ch : password.substr(0, 15)) c.bytes.push_back((uint8_t)ch);  // MeshCore's limit: the radio would cut it there too
   RemoteStatus &r = remote[key.substr(0, 12)];
   r.waitingLogin = true;
   r.loginFailed = false;
@@ -1557,6 +1560,10 @@ void Companion::frame(const uint8_t *d, size_t n) {
       pendingContacts_.clear();
       break;
     case RESP_CONTACT: {
+      // Still arriving, so the contact list hasn't timed out: a full list (350) over Bluetooth takes about 30 s,
+      // far past the 8 s a command gets. Without this the request was dropped half way, the list's end was then
+      // ignored, the channels were never asked for and the radio stayed on "Syncing" (issue #26, OE9MHV).
+      if (outbox_.front().kind == K_CONTACTS) outbox_.front().sentAt = now();
       RContact c;
       parseContact(d, n, c);
       if (!c.key.empty()) pendingContacts_.push_back(c);
