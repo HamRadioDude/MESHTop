@@ -36,7 +36,8 @@ Everything below, and the guide, describe the ESP32-S3 panel. What's different o
   **v1.x or v2.x** takes the `chip-before-rev3` file, **v3 and newer** takes the `chip-rev3-or-later` file.
   The wrong one won't start, and flashing the other fixes it.
 - The memory card must be **FAT32**. exFAT cards are not seen, so cards over 32 GB usually need reformatting.
-- It has been tested on the 7" panel only. If you run it on a 9" or 10.1", please open an issue and say how it went.
+- 4.0.2 has been tested on the 7", 9" and 10.1", all with chips before revision 3 (issue #29). The `chip-rev3-or-later`
+  file is untested: if you have a newer chip, please open an issue and say how it went.
 
 **Raspberry Pi and Linux.** Thanks to Symo, the same MESHtop runs in a window on a Linux PC, or full screen on
 a Raspberry Pi with an HDMI or DSI touch screen. Your radio connects by USB or Bluetooth. See
@@ -194,6 +195,17 @@ Map tiles © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributo
 OpenStreetMap tile servers, only for the area on screen, and are kept on the card. Please respect the
 [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/): for offline maps of a whole area,
 use the map pack maker rather than downloading tiles in bulk.
+
+## Contributors
+Thank you to everyone who has helped make MESHtop better:
+[Symo](https://github.com/Symo) (the Linux and Raspberry Pi build),
+[OE9MHV](https://github.com/OE9MHV) (the fix for a radio stuck on "Syncing" with a full contact list),
+[alekm](https://github.com/alekm) (testing the ESP32-P4 panels),
+[mopwr](https://github.com/mopwr), [thufer2002](https://github.com/thufer2002),
+[skykingisepic](https://github.com/skykingisepic), [grumpyMutant](https://github.com/grumpyMutant),
+[OutwittedSquirrel](https://github.com/OutwittedSquirrel) and [SHEDCETERA](https://github.com/SHEDCETERA).
+What each of them did is in [CREDITS.md](CREDITS.md). Helped and not listed, or listed and would rather not be?
+Open an issue.
 
 ## Credits and licence
 MESHtop is MIT-licensed (see `LICENSE`). It builds on a lot of other people's work: MeshCore, CoreScope, LVGL,

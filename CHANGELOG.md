@@ -2,6 +2,26 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## 3.1.52 for the CrowPanel 7" (ESP32-S3) and 4.0.3 for the ESP32-P4 panels (test builds)
+- **Fixed: the radio stuck on "Syncing" / NO RADIO with a long contact list** (issue #26, found and fixed by
+  OE9MHV). A command is given up after 8 s without an answer, and the contact list counted as one command
+  however long it took: a full list (350) over Bluetooth takes about 30 s. The request was dropped half way,
+  the list's end was then ignored, the channels were never asked for and the radio never became ready. Each
+  contact that arrives now restarts the clock, and if the last command of the start-up sync gets no answer the
+  radio is marked ready anyway. A stand-in radio with 350 contacts arriving over 28 s is in `sim/test_radio.cpp`:
+  it fails on 3.1.51 and passes now. Both panels have this fault in 3.1.51 / 4.0.2.
+- **Repeater login: the password box takes up to 31 characters** (issue #25). It stopped at 15, which looked like
+  a fault. MeshCore itself uses only the first 15: the radio sends no more, and a repeater keeps no more (a
+  longer password set on a repeater is stored as its first 15). So the panel still sends 15, as the phone app's
+  radio does, and the box now says so. "No answer to the login" now also says a repeater doesn't answer a wrong
+  password.
+- **Wi-Fi transmit power on the settings page** (issue #23): Full (the default, as before), 15, 11 or 8.5 dBm. For
+  S3 panels whose picture jitters at full brightness: owners found that a battery cures it and lower brightness
+  helps, which points at the board's supply, and Wi-Fi draws its power in short bursts. Not yet known to help.
+  A network that only took the panel at reduced power keeps that. The log says `[wifi] transmit power N dBm`.
+- FAQ: the jitter and its workarounds. README and FAQ: the P4 build is tested on the 7", 9" and 10.1" (issue #29).
+- Not run on a panel. The simulator and the host tests pass.
+
 ## 3.1.51 for the CrowPanel 7" (ESP32-S3) and 4.0.2 for the ESP32-P4 panels (test builds)
 One source for both. Neither has run on a panel yet.
 - **The node list is kept on the memory card** (issue #14). After a restart the map shows the nodes of the last

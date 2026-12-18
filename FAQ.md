@@ -19,8 +19,8 @@ Two, and only these two:
   Not the plain "CrowPanel 7.0 HMI" (SKU DIS08070H, hardware up to V3.0, module marked N4R8): that is a
   different board with 4 MB of storage, and MESHtop does not run on it. The Advance is SKU DIS02170A, with a
   module marked N16R8.
-- **Elecrow CrowPanel Advanced 7" with ESP32-P4** (1024 x 600, also the 9" and 10.1"). Supported from 4.0.0. It has had
-  far less testing than the S3 panel, on one 7" panel so far: reports from other sizes are welcome.
+- **Elecrow CrowPanel Advanced 7" with ESP32-P4** (1024 x 600, also the 9" and 10.1"). Supported from 4.0.0. A user has
+  tested 4.0.2 on the 7", 9" and 10.1" (issue #29), all with chips before revision 3. The rev3 file is untested.
 
 ### Does it work with Meshtastic?
 No. MESHtop is for [MeshCore](https://meshcore.io). MeshCore and Meshtastic are two different mesh systems that
@@ -195,6 +195,15 @@ for**, on the same page; 0 means never) the panel returns to the map and dims or
 back. With the screen off, the first touch only turns it on, so you can't press something you couldn't see.
 MESHtop keeps running while the screen is dark. Screen off is new in 3.1.41; the same choice is on the panel
 under STATUS > Dimming.
+
+### The picture jitters at high brightness (ESP32-S3 panel)
+Some V1.5 boards do this: after a few minutes at full brightness part of the screen shakes, and it stops the moment
+the screen dims. Elecrow's own demo doesn't do it. It looks like the board's power supply: full backlight plus the
+short bursts of power Wi-Fi draws (issue #23). What has worked for owners:
+- **Brightness at 90% or lower** (settings page, "Brightness (%)"). One owner needed 40%.
+- **A battery on the port at the back.** One owner found this cured it completely.
+- From 3.1.52, **lower Wi-Fi transmit power** on the settings page. Try 15 dBm first. This one is new and not yet
+  confirmed to help, so please say in issue #23 whether it does.
 
 ### Will the picture burn in?
 The panel is an LCD, which does not burn in the way an OLED screen does.

@@ -9,7 +9,15 @@ that draws on outside work.
 
 | Who | What they did |
 |---|---|
-| [Symo](https://github.com/Symo) | Wrote the Linux and Raspberry Pi build (`linux/`). Reported the empty boxes in names that have emoji, with a clear write-up of the choices, which led to colour emoji in 3.1.32. |
+| [Symo](https://github.com/Symo) | Wrote the Linux and Raspberry Pi build (`linux/`). Reported the empty boxes in names that have emoji, with a clear write-up of the choices, which led to colour emoji in 3.1.32. Gave the board's own name to the start-up line, Status page and settings page (3.1.51). |
+| [OE9MHV](https://github.com/OE9MHV) | Found why the panel stayed on "Syncing" with a full contact list, and wrote the fix (3.1.52, issue #26). |
+| [alekm](https://github.com/alekm) | Tested the ESP32-P4 build on the 7", 9" and 10.1" panels (issue #29). |
+| [mopwr](https://github.com/mopwr) | Found that a battery cures the jitter at full brightness (issue #23). Sent a CoreScope server for the list. |
+| [thufer2002](https://github.com/thufer2002) | Tested the jitter at full brightness step by step, with video and photos, and found where it starts (issue #23). |
+| [skykingisepic](https://github.com/skykingisepic) | Asked for the log on the memory card (3.1.49) and the node list kept on the card (3.1.51), and sent logs for many reports. |
+| [grumpyMutant](https://github.com/grumpyMutant) | Reported the 15-character login password (3.1.52, issue #25) and tested a very large European server (issue #24). |
+| [OutwittedSquirrel](https://github.com/OutwittedSquirrel) | Asked for region scopes, with the UK use case that shaped them (3.1.51, issue #18). |
+| [SHEDCETERA](https://github.com/SHEDCETERA) | Reported the look-alike 7.0 HMI board, which led to the "which panel to buy" note. |
 
 Thank you as well to everyone who has tested a build, sent a log or reported a bug, and to everyone who has
 supported the project on [Buy Me a Coffee](https://buymeacoffee.com/hamradiodude).
