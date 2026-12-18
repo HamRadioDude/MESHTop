@@ -2,6 +2,15 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## Not released yet
+- **Map source on the settings page** (issue #28, OE9MHV): SD card first (as before), online first with the SD card
+  as backup, or SD card only. Online first: a tile is downloaded even when the card has it, and the card answers when
+  the download fails. When the panel starts, Wi-Fi is not up yet and the first tiles come from the card; a few
+  seconds after Wi-Fi is up they are loaded again, online. After three failed downloads in a row the card is used
+  for 3 minutes before online is tried again, so a dead internet line doesn't cost about 5 s a tile. Kept in the
+  settings as `mapsrc`; without it the panel works as before. Tested on a 9" P4 (4.0.3): switching, online first
+  with Wi-Fi, and the backup with the internet blocked at the router.
+
 ## 3.1.52 for the CrowPanel 7" (ESP32-S3) and 4.0.3 for the ESP32-P4 panels (test builds)
 - **Fixed: the radio stuck on "Syncing" / NO RADIO with a long contact list** (issue #26, found and fixed by
   OE9MHV). A command is given up after 8 s without an answer, and the contact list counted as one command
