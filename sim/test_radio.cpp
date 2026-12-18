@@ -17,6 +17,8 @@ static void check(bool ok, const char *what) {
   fails += !ok;
 }
 
+static int64_t T = 1794800000000LL;
+
 struct FakeRadio {
   static const int SLOTS = 8;
   std::string name[SLOTS];
@@ -27,6 +29,7 @@ struct FakeRadio {
   std::string scopeName;    // the default scope (firmware 1.15+)
   uint8_t scopeKey[16] = {};
   int scopeSets = 0;
+  int contactCount = 0, msPerContact = 0;  // a contact list that takes time to arrive over Bluetooth (issue #26)
   std::deque<std::vector<uint8_t>> toRadio;
   Companion *c = nullptr;
 
@@ -50,6 +53,16 @@ struct FakeRadio {
       }
       case 4:
         reply({2});
+        for (int i = 0; i < contactCount; i++) {
+          T += msPerContact;
+          c->tick();  // the panel's loop runs while the list arrives
+          std::vector<uint8_t> r(1 + 32 + 3 + 64 + 32 + 12, 0);
+          r[0] = 3;
+          r[1] = (uint8_t)(i >> 8), r[2] = (uint8_t)i, r[3] = 0xC0;  // a key of its own
+          r[33] = 1, r[35] = 0xFF;                                     // a person, no route
+          snprintf((char *)&r[1 + 32 + 3 + 64], 32, "Node %d", i);
+          reply(r);
+        }
         reply({4, 0, 0, 0, 0});
         break;
       case 5:
@@ -132,8 +145,6 @@ struct FakeRadio {
     return n;
   }
 };
-
-static int64_t T = 1794800000000LL;
 
 int main() {
   Companion c;
@@ -242,6 +253,16 @@ int main() {
   c.setScope("");
   r.run();
   check(r.scopeName.empty() && c.scopeState == 0 && c.scope.empty(), "clearing it reaches the radio");
+
+  // a full contact list that takes 28 s to arrive (350 contacts, as OE9MHV's radio: issue #26)
+  r.contactCount = 350;
+  r.msPerContact = 80;
+  c.connected();
+  r.run();
+  check(c.contacts.size() == 350, "a contact list that takes 28 s to arrive is read whole");
+  check(c.state == R_READY && c.channelsReady(), "...and the radio becomes ready, with its channels read");
+  r.contactCount = 0;
+  r.msPerContact = 0;
 
   printf(fails ? "RADIO TESTS FAILED (%d)\n" : "RADIO TESTS OK\n", fails);
   return fails ? 1 : 0;
