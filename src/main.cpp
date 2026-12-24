@@ -377,7 +377,16 @@ static void resolveRepeater() {
   } else {
     model.repeaterKey.clear();
     model.repeaterName = want + " (not found yet)";
-    plat.requestSearch(want);
+    // Ask CoreScope once, then at most every 5 minutes (3.1.53, issue #37). The search's answer calls this again,
+    // so a repeater the server doesn't know was searched for about 8 times a second without end, and the queue of
+    // searches kept the network task from serving the settings page, where the repeater could be cleared.
+    static std::string askedFor;
+    static uint32_t askedAt = 0;
+    if (want != askedFor || millis() - askedAt >= 5 * 60 * 1000UL) {
+      askedFor = want;
+      askedAt = millis();
+      plat.requestSearch(want);
+    }
   }
 }
 
@@ -392,16 +401,15 @@ static void sendConfig() {
 
 // Where the map is centred from: the area looked up online, an area typed as "lat, lon" (works offline),
 // or, with neither (radio only, no Wi-Fi), your radio's own position.
-static bool centerKnown = false;
 static bool areaLatLon(const std::string &area, double &lat, double &lon) {
   char tail;
   return sscanf(area.c_str(), "%lf , %lf %c", &lat, &lon, &tail) == 2 && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 &&
          !(lat == 0 && lon == 0);
 }
 static void centerOnRadio() {
-  if (centerKnown || !model.cfg.radioOnly() || !radio.hasSelfLoc || (radio.selfLat == 0 && radio.selfLon == 0)) return;
+  if (model.centerKnown || !model.cfg.radioOnly() || !radio.hasSelfLoc || (radio.selfLat == 0 && radio.selfLon == 0)) return;
   if (!model.repeaterKey.empty()) return;
-  centerKnown = true;
+  model.centerKnown = true;
   model.center = {radio.selfLat, radio.selfLon};
   Serial.printf("[area] no area lookup (offline): map centred on your radio (%.4f, %.4f)\n", radio.selfLat, radio.selfLon);
   ui::configChanged();
@@ -432,8 +440,8 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
   if (areaChanged) model.areaLabel = c.s.area;
   if (first || areaChanged) {
     double la, lo;
-    centerKnown = areaLatLon(c.s.area, la, lo);
-    if (centerKnown && model.repeaterKey.empty()) model.center = {la, lo};
+    model.centerKnown = areaLatLon(c.s.area, la, lo);
+    if (model.centerKnown && model.repeaterKey.empty()) model.center = {la, lo};
   }
   if (c.s.demo && (!wasDemo || first)) {
     model.feed.clear();
@@ -686,7 +694,7 @@ static void handle(net::Event *e) {
     }
     case EV_CENTER:
       if (e->ok) {
-        centerKnown = true;
+        model.centerKnown = true;
         if (model.repeaterKey.empty()) model.center = {e->lat, e->lon};
         model.areaLabel = e->text;
         if (model.cfg.demo) {
