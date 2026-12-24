@@ -836,6 +836,26 @@ static const char *HELP_REPEATER =
     "password empty. The owner can log in with the admin password.\n\n"
     "Rooms are like message boards: log in and the posts arrive as messages.";
 
+// Can "Share my area" share a real place? Not the default area nobody set, and not before the area has been found
+// (issue #31: the default, Chicago, went to a radio in Wigan). `why` says what to do instead.
+static bool canShareArea(std::string &why) {
+  if (!M->cfg.areaChosen) {
+    why = "Set your area on the MESHtop settings page first. Until then nothing is shared.";
+    return false;
+  }
+  if (!M->centerKnown) {
+    why = "Your area hasn't been found yet: it needs the internet, or type it as \"lat, lon\". Try again in a minute.";
+    return false;
+  }
+  return true;
+}
+static void shareArea() {
+  std::string why;
+  if (!canShareArea(why)) return;
+  // rounded to about 1 km, from the area set on the MESHtop settings page
+  R()->setLocation(true, std::round(M->center.lat * 100) / 100, std::round(M->center.lon * 100) / 100);
+}
+
 // ================================================================ layout: rail + sections
 static lv_obj_t *root, *rail, *railBtn[SEC_COUNT], *railDot, *railStatus;
 static lv_obj_t *secRoot[SEC_COUNT];
@@ -902,6 +922,38 @@ static size_t chatFirst = 0;  // index in the conversation of the first message 
 static bool chatJump = false;  // the chat pane was just built (start, or a theme change): show its newest message
 static std::vector<MsgRow> msgRows;
 static const char *QUICK[] = {"73!", "Copy that", "Anyone on?", "Hearing you loud and clear", "On my way", "Thanks!", "Checking in from my desk"};
+// The quick messages to show: the user's own from the settings page (separated by |), or QUICK (issue #36).
+// At most 12, each cut to 140 bytes, the room the message box allows.
+static std::vector<std::string> quickList() {
+  std::vector<std::string> out;
+  const std::string &s = M->cfg.quickMsgs;
+  for (size_t a = 0; a <= s.size() && out.size() < 12;) {
+    size_t b = s.find('|', a);
+    if (b == std::string::npos) b = s.size();
+    std::string q = s.substr(a, b - a);
+    while (!q.empty() && q.front() == ' ') q.erase(0, 1);
+    while (!q.empty() && q.back() == ' ') q.pop_back();
+    if (!q.empty()) out.push_back(q.substr(0, 140));
+    a = b + 1;
+  }
+  if (out.empty())
+    for (const char *q : QUICK) out.push_back(q);
+  return out;
+}
+static void sendTo(const std::string &convId, const std::string &text);
+static std::string quickShown;  // the quick messages the buttons were made for
+static void buildQuick() {
+  quickShown = M->cfg.quickMsgs;
+  lv_obj_clean(quickRow);
+  for (const std::string &q : quickList()) {
+    lv_obj_t *b = mkBtn(quickRow, q.c_str(), [](lv_event_t *e) {
+      lv_obj_t *btn = (lv_obj_t *)lv_event_get_current_target(e);
+      sendTo(curConv, lv_label_get_text(lv_obj_get_child(btn, 0)));
+    }, nullptr, C_PANEL, C_TEXT, F14);
+    lv_obj_set_height(b, 34);
+    lv_obj_set_style_radius(b, 17, 0);
+  }
+}
 
 static void selectConv(const std::string &id) {
   curConv = id;
@@ -1010,14 +1062,7 @@ static void buildChats(lv_obj_t *s) {
   lv_obj_set_flex_align(quickRow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_hor(quickRow, 10, 0);
   lv_obj_set_style_pad_column(quickRow, 6, 0);
-  for (const char *q : QUICK) {
-    lv_obj_t *b = mkBtn(quickRow, q, [](lv_event_t *e) {
-      lv_obj_t *btn = (lv_obj_t *)lv_event_get_current_target(e);
-      sendTo(curConv, lv_label_get_text(lv_obj_get_child(btn, 0)));
-    }, nullptr, C_PANEL, C_TEXT, F14);
-    lv_obj_set_height(b, 34);
-    lv_obj_set_style_radius(b, 17, 0);
-  }
+  buildQuick();
   composeBtn = mkBtn(pane, LV_SYMBOL_KEYBOARD "   Write a message...", openCompose, nullptr, C_PANEL, C_DIM, F16);
   lv_obj_set_pos(composeBtn, 10, CH - 50);
   lv_obj_set_size(composeBtn, CW - 250 - 20, 44);
@@ -1699,6 +1744,7 @@ static MsgRow &msgRow(size_t i) {
 }
 static void renderChats() {
   Companion *r = R();
+  if (quickRow && quickShown != M->cfg.quickMsgs) buildQuick();  // changed on the settings page
   size_t n = r ? r->convs.size() : 0;
   if (r && (curConv.empty() || !r->conv(curConv)) && n) curConv = r->convs[0].id;
   for (size_t i = 0; i < n; i++) {
@@ -2759,17 +2805,18 @@ static void renderMyRadio() {
   lv_obj_t *lc = mkCard(myRoot, W2);
   cardHeader(lc, "Location and contacts");
   wrapLabel(lc, F14, C_TEXT, r->locPolicy ? "Your location is shared when you say hello." : "Your location is not shared.");
-  lv_obj_t *lr = mkRow(lc);
-  lv_obj_t *l1 = mkBtn(lr, r->locPolicy ? "Stop sharing" : "Share my map area", [](lv_event_t *) {
-    Companion *c = R();
-    if (c->locPolicy) c->setLocation(false, 0, 0);
-    else {
-      // rounded to about 1 km, from the area set on the MESHtop settings page
-      double la = std::round(M->center.lat * 100) / 100, lo = std::round(M->center.lon * 100) / 100;
-      c->setLocation(true, la, lo);
-    }
-  }, nullptr, C_BTN, C_TEXT, F14);
-  lv_obj_set_height(l1, 42);
+  std::string whyNot;
+  bool canShare = r->locPolicy || canShareArea(whyNot);
+  if (canShare) {
+    lv_obj_t *lr = mkRow(lc);
+    lv_obj_t *l1 = mkBtn(lr, (r->locPolicy ? std::string("Stop sharing") : "Share my map area (" + M->areaLabel + ")").c_str(), [](lv_event_t *) {
+      if (R()->locPolicy) R()->setLocation(false, 0, 0);
+      else shareArea();
+    }, nullptr, C_BTN, C_TEXT, F14);
+    lv_obj_set_height(l1, 42);
+  } else {
+    wrapLabel(lc, F12, C_DIM, whyNot);
+  }
   wrapLabel(lc, F14, C_TEXT, r->manualAdd ? "New radios are NOT added automatically." : "New radios are added to People automatically.");
   lv_obj_t *l2 = mkBtn(lc, r->manualAdd ? "Add them automatically" : "Stop auto-adding", [](lv_event_t *) { R()->setAutoAdd(R()->manualAdd != 0); }, nullptr,
                        C_BTN, C_TEXT, F14);
@@ -2904,12 +2951,18 @@ static void wizRender() {
       wrapLabel(wizBody, F16, C_DIM,
                 "If you share, your rough location (your MESHtop area, about 1 km) goes out with your hello, so you appear on mesh maps.");
       wrapLabel(wizBody, F16, C_TEXT, r->locPolicy ? LV_SYMBOL_OK "  Sharing is on." : "Sharing is off.");
+      std::string whyNot;
+      bool canShare = canShareArea(whyNot);
+      if (!canShare) wrapLabel(wizBody, F16, C_DIM, whyNot + " You can share later under MY RADIO.");
+      else wrapLabel(wizBody, F16, C_TEXT, "Your area: " + M->areaLabel);
       lv_obj_t *row = mkRow(wizBody);
-      lv_obj_t *a = mkBtn(row, "Share my area", [](lv_event_t *) {
-        R()->setLocation(true, std::round(M->center.lat * 100) / 100, std::round(M->center.lon * 100) / 100);
-        lv_async_call([](void *) { wizRender(); }, nullptr);
-      }, nullptr, C_PANEL, C_TEXT, F16);
-      lv_obj_set_size(a, 240, 56);
+      if (canShare) {
+        lv_obj_t *a = mkBtn(row, "Share my area", [](lv_event_t *) {
+          shareArea();
+          lv_async_call([](void *) { wizRender(); }, nullptr);
+        }, nullptr, C_PANEL, C_TEXT, F16);
+        lv_obj_set_size(a, 240, 56);
+      }
       lv_obj_t *b = mkBtn(row, "Don't share", [](lv_event_t *) {
         R()->setLocation(false, 0, 0);
         lv_async_call([](void *) { wizRender(); }, nullptr);
