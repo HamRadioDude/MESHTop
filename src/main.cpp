@@ -415,6 +415,7 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
   bool areaChanged = c.s.area != model.cfg.area;
   bool serverChanged = !first && c.s.server != model.cfg.server;
   bool namesChanged = !first && c.s.nameEmoji != model.cfg.nameEmoji;
+  bool kbChanged = !first && c.s.kbLayout != model.cfg.kbLayout;
   if (!first && (areaChanged || serverChanged || c.s.radiusMi != model.cfg.radiusMi || c.s.demo != wasDemo || c.s.radioOnly() != wasRadioOnly ||
                  c.s.useCoreScope != model.cfg.useCoreScope)) {
     dataGen++;  // before anything is emptied below: what is still on its way for the old settings is left out (handle())
@@ -472,6 +473,7 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
     }
     ui::themeChanged();
     if (namesChanged) ui::namesChanged();
+    if (kbChanged) ui::keyboardLayoutChanged();
     ui::configChanged();
   }
   logfile::wanted(c.s.logToSd);

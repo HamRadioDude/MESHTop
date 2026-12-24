@@ -8,6 +8,7 @@
 #include "net.h"
 #include "store.h"
 #include "core/chatlog.h"
+#include "core/kblayouts.h"
 #include "core/server.h"
 #include "app/board_name.h"
 
@@ -275,6 +276,11 @@ static void handleRoot() {
   h += "<p class=h>Messages stay waiting on your radio, so the MeshCore phone app still gets them. MESHtop shows channel messages from what your radio hears; direct messages only reach the phone app. Messages you send from MESHtop never appear in the phone app.</p>";
   h += "<h2>DISPLAY</h2>";
   h += check("nemoji", "Show emoji in names", s.nameEmoji);
+  {
+    std::vector<std::pair<const char *, const char *>> kb;
+    for (const st::KbLayout &l : st::KB_LAYOUTS) kb.push_back({l.id, l.name});
+    h += select("kblayout", "Keyboard layout", s.kbLayout, kb);
+  }
   h += "<p class=h>Names of nodes, people and channels are shown with their emoji. Untick this for plain names. Emoji in messages are always shown.</p>";
   h += numF("bright", "Brightness (%)", c.brightness, 10, 100);
   h += numF("ambient", "Go back to the map when untouched for (minutes, 0 = never)", s.idleMin, 0, 240);
@@ -357,6 +363,7 @@ static void handleSave() {
   s.alertSound = server.hasArg("sound");
   s.logToSd = server.hasArg("logsd");
   if (server.hasArg("wifitx")) s.wifiTx = arg("wifitx");
+  if (server.hasArg("kblayout")) s.kbLayout = st::kbLayout(arg("kblayout")).id;
   c.brightness = argInt("bright", c.brightness, 10, 100);
   s.idleMin = argInt("ambient", s.idleMin, 0, 240);
   s.dimMode = arg("dim");
