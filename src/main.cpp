@@ -421,7 +421,7 @@ static void applySettings(const store::DeviceCfg &c0, bool first) {
     dataGen++;  // before anything is emptied below: what is still on its way for the old settings is left out (handle())
     net::wantDataGen(dataGen);
   }
-  bool cartoChanged = !first && (c.cartoKey != dcfg.cartoKey || c.cartoDay != dcfg.cartoDay);
+  bool cartoChanged = !first && (c.cartoKey != dcfg.cartoKey || c.cartoDay != dcfg.cartoDay || c.mapSrc != dcfg.mapSrc);
   dcfg = c;
   model.cfg = c.s;
   st::emojiInNames() = c.s.nameEmoji;
@@ -1000,6 +1000,31 @@ void setup() {
 }
 
 static uint32_t loopMaxMs = 0;  // longest pass of the screen loop (without its sleep) since the last [mem] line
+// With "online first" (Map source), the map drawn at start-up comes from the card, because Wi-Fi isn't up yet. Once per
+// start, a moment after Wi-Fi has come up, let go of those tiles so the map asks again, online this time.
+static void onlineFirstReload() {
+  static bool done = false;
+  static uint32_t upAt = 0;
+  if (done) return;
+  if (WiFi.status() != WL_CONNECTED) {
+    upAt = 0;
+    return;
+  }
+  if (!upAt) upAt = st::stamp(millis());
+  if (millis() - upAt < 3000) return;
+  done = true;
+  if (dcfg.mapSrc != 1) return;
+  Serial.printf("[tile] Wi-Fi is up: loading the map again, online first (%u tiles from the start let go)\n", (unsigned)tileCache.size());
+  net::dropTiles();
+  for (auto *r : tileWanted) delete r;
+  tileWanted.clear();
+  tilePending.clear();
+  for (auto &t : tileCache) net::tilePixGive(t.pix, false);
+  tileCache.clear();
+  tileMissed.clear();
+  ui::mapChanged();
+}
+
 void loop() {
   static uint32_t nextDemo = 0, lastPublish = 0;
   uint32_t loopStart = millis();
@@ -1037,6 +1062,7 @@ void loop() {
     lastTrim = millis();
     trimTiles(true);
     upgradeTiles();
+    onlineFirstReload();
   }
   if (nodesDeferredSince && millis() - nodesDeferredSince > 60000) {  // a refresh that never finished
     nodesDeferredSince = 0;

@@ -250,6 +250,11 @@ static void handleRoot() {
   h += select("style", "Night map style", s.mapStyle, {{"dark", "Dark"}, {"light", "Light (dimmed)"}, {"none", "No map (grid only)"}});
   h += text("carto", "CARTO API key (optional)", c.cartoKey,
             "Leave empty for the panel's own night map: OpenStreetMap, darkened here, in colour. With a key the night map is CARTO's instead: black with grey roads.");
+  h += select("mapsrc", "Map source", std::to_string(c.mapSrc),
+              {{"0", "SD card first, download what is missing"}, {"1", "Online first, SD card as backup"}, {"2", "SD card only (no downloads)"}});
+  h += "<p class=h>Online first suits a card with an older or coarser map: the panel shows the newest tiles and falls back to the card "
+       "when a download fails. After three failures in a row it uses the card for 3 minutes before it tries online again. "
+       "SD card only never downloads a tile.</p>";
   h += check("cartoday", "Use CARTO for the day map too (needs the key)", c.cartoDay);
   h += check("ctrl", "Show CONTROL packets (ACKs etc.)", s.showControl);
   h += "<h2>MY NODES + ALERTS</h2>";
@@ -345,6 +350,7 @@ static void handleSave() {
   if (server.hasArg("theme")) s.theme = arg("theme");
   c.cartoKey = arg("carto");
   c.cartoDay = server.hasArg("cartoday");
+  c.mapSrc = argInt("mapsrc", c.mapSrc, 0, 2);
   s.showControl = server.hasArg("ctrl");
   s.myNodesText = arg("mynodes");
   s.alertMyNodes = server.hasArg("almine");
