@@ -117,6 +117,9 @@ struct Watch {  // a node watched for @mentions
 struct Settings {
   std::string server = "https://corescope.chicagolandmesh.org";
   std::string area = "Chicago, IL";
+  // The user has set the area (3.1.53): saved the settings page, or had an area other than the default before.
+  // Until then the area is only the default, and "Share my area" would put the user in Chicago (issue #31).
+  bool areaChosen = false;
   int radiusMi = 60;
   std::string watchRepeater;
   std::string myNodesText;   // comma list from the setup page
@@ -138,6 +141,8 @@ struct Settings {
   bool radioOnly() const { return !useCoreScope; }
   int radioPin = 123456;
   std::string radioName;         // optional BLE name filter
+  // The quick-message buttons under a chat, separated by | (3.1.54, issue #36). Empty: MESHtop's own set.
+  std::string quickMsgs;
   bool chatsToSd = true;         // keep your radio's chats on the SD card (survive restarts; the web page shows them)
   bool nameEmoji = true;         // show the emoji in node, contact and channel names (off: names are shown without them)
   bool phoneMode = false;        // leave messages in the radio's inbox for the phone app
@@ -165,6 +170,7 @@ class Model {
   Settings cfg;
   LatLon center{41.8781, -87.6298};
   std::string areaLabel = "Chicago, IL";
+  bool centerKnown = false;  // `center` is the area's (looked up, or typed as lat, lon) or the radio's, not the default
   std::string repeaterKey, repeaterName;
   bool directoryReady = false;
   // CoreScope is on but hasn't been reachable for a while: the map shows what your radio knows until it's back
