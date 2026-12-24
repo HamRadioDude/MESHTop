@@ -29,6 +29,16 @@ else
 $(info building without Bluetooth (no libsystemd-dev, or SDBUS=0): USB radios only)
 endif
 
+# The size the screens are drawn at, e.g. SIZE=1600x960 for a big desktop monitor (up to 1792x1116).
+# Without it: 800x480, as on the CrowPanel 7". board_linux.cpp stops the build if a size can't work.
+ifneq ($(SIZE),)
+ifeq ($(shell echo '$(SIZE)' | grep -xE '[1-9][0-9]{2,3}x[1-9][0-9]{2,3}'),)
+$(error SIZE=$(SIZE): give the width and height in pixels, like SIZE=1600x960)
+endif
+CXXFLAGS += -DMESHTOP_W=$(word 1,$(subst x, ,$(SIZE))) -DMESHTOP_H=$(word 2,$(subst x, ,$(SIZE)))
+endif
+SIZE_STAMP := $(BUILD)/size-$(or $(SIZE),800x480)
+
 # LVGL is built once into a library (it only rebuilds when lv_conf.h changes); the app objects rebuild
 # when any header changes, which is crude but keeps this Makefile short.
 LV_SRC := $(shell find $(LVGL)/src -name '*.c')
@@ -62,7 +72,7 @@ $(BUILD)/liblvgl.a: $(LV_OBJ)
 	@ar rcs $@ $^
 
 vpath %.cpp $(ROOT)/src $(ROOT)/src/device $(ROOT)/src/core $(ROOT)/src/ui $(ROOT)/src/app $(ROOT)/sim
-$(BUILD)/shared/%.o: %.cpp $(HDRS)
+$(BUILD)/shared/%.o: %.cpp $(HDRS) $(SIZE_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
@@ -72,7 +82,7 @@ $(BUILD)/shared/%.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Linux's own files get full warnings; the shared files build with the panel's flags, as upstream has them.
-$(BUILD)/own/%.o: %.cpp $(HDRS)
+$(BUILD)/own/%.o: %.cpp $(HDRS) $(SIZE_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -Wall -Wextra -c $< -o $@
 
@@ -81,6 +91,12 @@ $(BUILD)/own/radio_ble.o: $(BUILD)/sdbus-$(if $(filter 1,$(SDBUS)),on,off)
 $(BUILD)/sdbus-%:
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/sdbus-*
+	@touch $@
+
+# a different SIZE: rebuild everything laid out for the old one
+$(SIZE_STAMP):
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/size-*
 	@touch $@
 
 $(BUILD)/meshtop: $(APP_OBJ) $(BUILD)/liblvgl.a

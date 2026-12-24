@@ -36,11 +36,28 @@ From the project folder:
 The program is `linux/build/meshtop`. A Pi 4 builds it in about 2½ minutes; later builds only redo what
 changed.
 
+### A sharper picture on a big screen
+MESHtop draws an 800×480 picture and scales it to the window or screen, which looks blocky on a big monitor.
+`SIZE` builds it for more pixels:
+
+    make -C linux -j4 SIZE=1600x960
+
+The map and lists get the extra room; text and buttons keep their size in pixels, so they look smaller.
+- The smallest size is 800×480 and the largest 1792×1116. The build stops and says so if a size is too small, or
+  so big that the map could need more tiles than it can hold.
+- For a bigger screen, or to make the text larger, pick a smaller size of the same shape: it still fills the
+  screen. For 1920×1080 that is `SIZE=1600x900` or `SIZE=1280x720`; for 1920×1200, `SIZE=1600x1000` or
+  `SIZE=1280x800`.
+- The size is fixed when MESHtop is built: resizing the window still scales the picture.
+- Give `SIZE` each time you build. Without it the next build is 800×480 again.
+- On a Raspberry Pi, build with `SIZE` and then run `install.sh` as below. On a Pi 4 with a 10" 1920×1200 screen,
+  `SIZE=1280x800` is easy to read and runs smoothly.
+
 ## Run it on a desktop
     ./linux/build/meshtop
 
-It opens an 800×480 window (resizable; the picture scales). Click to touch. Settings and saved data go in
-`~/.local/share/meshtop`. The settings page is at http://localhost:8080/
+It opens an 800×480 window, or the `SIZE` it was built for (resizable; the picture scales). Click to touch.
+Settings and saved data go in `~/.local/share/meshtop`. The settings page is at http://localhost:8080/
 
 The log is printed (on a Pi, `journalctl -u meshtop` has it) and, as on the panel since 3.1.49, kept in the data
 folder too: `logs/meshtop-log.txt`, up to 1 MB, then it becomes `meshtop-log-previous.txt` and a new one starts.
@@ -161,7 +178,7 @@ Environment variables, all optional:
 | `MESHTOP_ROTATE`      | 0, 90, 180 or 270: for a screen mounted sideways or upside down           |
 | `MESHTOP_BACKLIGHT`   | a `/sys/class/backlight/...` folder to dim; with none, the picture is darkened instead |
 | `MESHTOP_WINDOW`      | 1 for a window, 0 for full screen (default: a window if there's a desktop) |
-| `MESHTOP_SIZE`        | the window's starting size, e.g. `1600x960`                               |
+| `MESHTOP_SIZE`        | the window's starting size, e.g. `1600x960`: the picture is scaled to it (to draw more pixels, build with `SIZE`) |
 | `SDL_VIDEODRIVER`     | SDL's own: the Pi service sets `kmsdrm`                                   |
 
 For testing: `MESHTOP_SCREENSHOT=<seconds>:<file>` saves the screen once, and `MESHTOP_TAP=<seconds>:<x>,<y>`
