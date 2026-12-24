@@ -461,6 +461,14 @@ static std::vector<uint8_t> rxLogFrame(const uint8_t key[16], uint32_t ts, const
   return f;
 }
 
+// Is there a label on screen whose text contains `part`? (a button's text is its child label)
+static bool onScreen(lv_obj_t *o, const char *part) {
+  if (lv_obj_check_type(o, &lv_label_class) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) && strstr(lv_label_get_text(o), part)) return true;
+  for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++)
+    if (onScreen(lv_obj_get_child(o, i), part)) return true;
+  return false;
+}
+
 int main(int argc, char **argv) {
   int fails = 0;
   auto check = [&](bool ok, const char *what) { printf("%s %s\n", ok ? "PASS" : "FAIL", what); fails += !ok; };
@@ -728,6 +736,28 @@ int main(int argc, char **argv) {
   radio.addHashtagChannel("#emcomm");
   run(600);
   shot("20-mesh-toast");
+  {  // "Share my area" only once a real area is known (issue #31: the default went to a radio in the UK)
+    bool chosen = model.cfg.areaChosen, known = model.centerKnown;
+    model.cfg.areaChosen = false;
+    ui::showRadioSection("chats");
+    ui::showRadioSection("radio");
+    run(300);
+    bool hidden = !onScreen(lv_screen_active(), "Share my map area") && onScreen(lv_screen_active(), "Set your area on the MESHtop settings page");
+    model.cfg.areaChosen = true;
+    model.centerKnown = false;
+    ui::showRadioSection("chats");
+    ui::showRadioSection("radio");
+    run(300);
+    bool waits = !onScreen(lv_screen_active(), "Share my map area") && onScreen(lv_screen_active(), "hasn't been found yet");
+    model.centerKnown = true;
+    ui::showRadioSection("chats");
+    ui::showRadioSection("radio");
+    run(300);
+    bool shown = onScreen(lv_screen_active(), "Share my map area (");
+    check(hidden && waits && shown, "Share my area: not with the default area, not before it is found, then offered with its name");
+    model.cfg.areaChosen = chosen;
+    model.centerKnown = known;
+  }
   ui::showRadioSection("wizard");
   run(400);
   shot("21-wizard-start");
@@ -1762,6 +1792,22 @@ int main(int argc, char **argv) {
     model.cfg.kbLayout = "en";
     ui::themeChanged();
     run(300);
+  }
+  {  // the user's own quick messages (issue #36): picked up without a restart, and back to the default set when empty
+    ui::showRadioSection("chats");
+    run(300);
+    bool before = onScreen(lv_screen_active(), "Anyone on?");
+    model.cfg.quickMsgs = " Test | 73!||";
+    ui::showRadioSection("radio");
+    ui::showRadioSection("chats");
+    run(300);
+    bool own = onScreen(lv_screen_active(), "Test") && !onScreen(lv_screen_active(), "Anyone on?");
+    model.cfg.quickMsgs.clear();
+    ui::showRadioSection("radio");
+    ui::showRadioSection("chats");
+    run(300);
+    bool back = onScreen(lv_screen_active(), "Anyone on?");
+    check(before && own && back, "quick messages: the user's own replace the default set, and come back when cleared");
   }
   printf("%s (%d failed)\n", fails ? "SELF-CHECK FAILED" : "SELF-CHECK OK", fails);
   return fails ? 1 : 0;
