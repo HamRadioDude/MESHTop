@@ -72,6 +72,7 @@ void load(DeviceCfg &c, Lists &l) {
   c.tz = getS(p, "tz", c.tz);
   c.cartoKey = getS(p, "carto", c.cartoKey);
   c.cartoDay = p.getBool("cartoday", c.cartoDay);
+  c.mapSrc = p.getInt("mapsrc", c.mapSrc);
   c.brightness = p.getInt("bright", c.brightness);
   l.myNodes = unpackList(getS(p, "l_mine", ""));
   l.mentions = unpackList(getS(p, "l_ment", ""));
@@ -118,6 +119,7 @@ void saveCfg(const DeviceCfg &c) {
   p.putString("tz", c.tz.c_str());
   p.putString("carto", c.cartoKey.c_str());
   p.putBool("cartoday", c.cartoDay);
+  p.putInt("mapsrc", c.mapSrc);
   p.putInt("bright", c.brightness);
   p.end();
 }

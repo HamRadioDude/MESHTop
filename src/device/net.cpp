@@ -1350,6 +1350,7 @@ static void task(void *) {
   for (;;) {
     hasCarto = !cfg.cartoKey.empty();
   cartoDay = cfg.cartoDay;
+  mapSrc = cfg.mapSrc;
 #if CONFIG_IDF_TARGET_ESP32P4
     {
       static uint32_t lastChip = 0;
@@ -1641,6 +1642,7 @@ void start(const store::DeviceCfg &c) {
   wifiTxWanted = wifiTxQuarter(cfg.s.wifiTx);
   hasCarto = !cfg.cartoKey.empty();
   cartoDay = cfg.cartoDay;
+  mapSrc = cfg.mapSrc;
   ensureQueues();
   // Core 1, same priority as the UI. The display's refill interrupt lives on core 1 and pre-empts
   // anything there; JSON parsing and PNG decoding on core 0 used to compete with it for PSRAM and
