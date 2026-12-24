@@ -39,6 +39,7 @@ void load(DeviceCfg &c, Lists &l) {
   st::Settings &s = c.s;
   s.server = st::cleanServer(getS(p, "server", s.server));  // saved before 3.1.41: may be a pasted page address
   s.area = getS(p, "area", s.area);
+  s.areaChosen = p.isKey("areaok") ? p.getBool("areaok", false) : s.area != st::Settings().area;
   s.radiusMi = p.getInt("radius", s.radiusMi);
   s.watchRepeater = getS(p, "rpt", s.watchRepeater);
   s.myNodesText = getS(p, "mynodes", s.myNodesText);
@@ -59,6 +60,7 @@ void load(DeviceCfg &c, Lists &l) {
   s.useCoreScope = p.getBool("cs", s.useCoreScope);
   s.radioPin = p.getInt("rpin", s.radioPin);
   s.radioName = getS(p, "rname", s.radioName);
+  s.quickMsgs = getS(p, "quick", s.quickMsgs);
   s.chatsToSd = p.getBool("chatsd", s.chatsToSd);
   s.nameEmoji = p.getBool("nemoji", s.nameEmoji);
   s.phoneMode = p.getBool("phone", s.phoneMode);
@@ -87,6 +89,7 @@ void saveCfg(const DeviceCfg &c) {
   const st::Settings &s = c.s;
   p.putString("server", s.server.c_str());
   p.putString("area", s.area.c_str());
+  p.putBool("areaok", s.areaChosen);
   p.putInt("radius", s.radiusMi);
   p.putString("rpt", s.watchRepeater.c_str());
   p.putString("mynodes", s.myNodesText.c_str());
@@ -107,6 +110,7 @@ void saveCfg(const DeviceCfg &c) {
   p.putBool("cs", s.useCoreScope);
   p.putInt("rpin", s.radioPin);
   p.putString("rname", s.radioName.c_str());
+  p.putString("quick", s.quickMsgs.c_str());
   p.putBool("chatsd", s.chatsToSd);
   p.putBool("nemoji", s.nameEmoji);
   p.putBool("phone", s.phoneMode);
