@@ -2,7 +2,30 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
-## Not released yet
+## 3.1.54 for the CrowPanel 7" (ESP32-S3) and 4.0.5 for the ESP32-P4 panels (test builds)
+3.1.53 / 4.0.4 were test builds that weren't published; everything in them is here, and the two items on quick
+messages and the watched repeater are new.
+- **Touch: quick taps and fast typing are no longer lost** (S3, issue #32, iTracMan). Touch was read only between
+  passes of the screen loop, and a pass that draws the map or handles a burst of the live feed can outlast a
+  quick tap: the tap came and went unseen, or two key presses read as one finger sliding. A task of its own now
+  reads the touch controller every 10 ms and keeps each press and release in order, and LVGL is handed them one
+  by one. The coprocessor (backlight, buzzer) shares the I2C bus and now takes turns with it. Not yet tried on a
+  panel; the P4 reads its touch the old way still.
+- **"Share my area" only shares a real area** (issue #31, iTracMan). During the first setup it could send the
+  default area, Chicago, to the radio before the user had set theirs, which put a radio in Wigan on the map in
+  Chicago. Now the button is offered only once the area has been set on the settings page and found, and shows
+  its name. Until then the panel says what to do instead. Settings saved before 3.1.53 count as set when the area
+  isn't the default; with the default, save the settings page once.
+- **A bot check in front of a server is named** (issue #33, iTracMan). The UK Mesh CoreScope sits behind one, and
+  the panel got a web page instead of data and showed 0 nodes. The status line now says the server sent a web
+  page, probably a browser check, and to ask its owners to let /api through. Not tried again in a loop.
+- **Your own quick-message buttons** (issue #36, iTracMan): settings page, YOUR RADIO, "Quick messages", separated
+  by |, for example `Test|73!|Copy that`. Empty keeps MESHtop's own set. Up to 12; the chat screen picks up a
+  change without a restart.
+- **A watched repeater the server doesn't know is searched for once, then every 5 minutes** (issue #37, iTracMan).
+  The search's answer started the next search, about 8 a second without end, and the queue of searches kept the
+  settings page from answering, so the repeater couldn't even be cleared there.
+- FAQ: Wi-Fi power at 15 dBm cures the jitter for two owners (issue #23, thufer2002 and mopwr).
 - **Map source on the settings page** (issue #28, OE9MHV): SD card first (as before), online first with the SD card
   as backup, or SD card only. Online first: a tile is downloaded even when the card has it, and the card answers when
   the download fails. When the panel starts, Wi-Fi is not up yet and the first tiles come from the card; a few
