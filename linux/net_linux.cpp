@@ -11,6 +11,7 @@
 // getJson() or startWs(), and both stop first when CoreScope is off (radio only).
 #include "core/tilemem.h"
 #include "core/server.h"
+#include "core/webpage.h"
 #include "device/net.h"
 
 #include <ArduinoJson.h>
@@ -361,10 +362,14 @@ static int getJson(const std::string &url, JsonDocument &doc, const JsonDocument
   int code = httpGet(apiCurl(), url, body, timeoutMs, "application/json");
   if (code == 200) {
     DeserializationError err = DeserializationError::EmptyInput;
-    if (!body.empty())
+    bool page = webpage::looksLike(body.data(), body.size());  // see core/webpage.h: a filtered read would call it fine
+    if (page)
+      err = DeserializationError::InvalidInput;
+    else if (!body.empty())
       err = filter ? deserializeJson(doc, body.data(), body.size(), DeserializationOption::Filter(*filter)) : deserializeJson(doc, body.data(), body.size());
-    Serial.printf("[http] %s: %u bytes in %u ms, JSON %s\n", url.c_str(), (unsigned)body.size(), (unsigned)(millis() - t0), err.c_str());
-    if (err) code = -2;
+    Serial.printf("[http] %s: %u bytes in %u ms, %s %s\n", url.c_str(), (unsigned)body.size(), (unsigned)(millis() - t0),
+                  page ? "a web page, not" : "JSON", page ? "JSON" : err.c_str());
+    if (err) code = page ? webpage::CODE : -2;
   } else if (code > 0) {
     Serial.printf("[http] %s -> %d\n", url.c_str(), code);
   }
@@ -379,7 +384,7 @@ static int getJsonRetry(const std::string &url, JsonDocument &doc, const JsonDoc
       delay(2000 * attempt);
     }
     code = getJson(url, doc, filter, timeoutMs);
-    bool transient = (code < 0 && code != -100) || code >= 500;
+    bool transient = (code < 0 && code != -100 && code != webpage::CODE) || code >= 500;
     if (!transient) break;
   }
   return code;
@@ -718,7 +723,7 @@ static bool loadDirectory() {
     if (code != 200) {
       std::string why = code == 404 ? "server says not found - check the address" : code > 0 ? "server error " + std::to_string(code)
                         : code == -2 ? "reply couldn't be read" : std::string("no connection (") + curl_easy_strerror((CURLcode)-code) + ")";
-      dirStatus(st::CONN_ERR, "Server: " + why);
+      dirStatus(st::CONN_ERR, code == webpage::CODE ? std::string(webpage::MESSAGE) : "Server: " + why);
       return false;
     }
     Event *e = new Event();
@@ -757,7 +762,7 @@ static bool loadDirectory() {
     if (superseded()) return stoppedForNewSettings(code == 200 ? page + 1 : page);
     if (code != 200) {
       if (total == 0) {
-        dirStatus(st::CONN_ERR, "Node list failed (HTTP " + std::to_string(code) + ")");
+        dirStatus(st::CONN_ERR, code == webpage::CODE ? std::string(webpage::MESSAGE) : "Node list failed (HTTP " + std::to_string(code) + ")");
         return false;
       }
       break;
