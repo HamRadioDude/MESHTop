@@ -59,7 +59,9 @@ The panel's own 8 corner screws aren't used. Keep them in case you ever go back 
    have them.
 4. **Radio pod (optional):** stick the XIAO + Wio-SX1262 into the pod with foam tape, fit the SMA antenna
    connector through its hole, then fix the pod to the back cover with the two M3 × 10 mm screws. Power the radio
-   with its own USB-C cable for now. **Never power the radio without its antenna.**
+   with its own USB-C cable for now. **Never power the radio without its antenna.** In the V2.3 and later case
+   and the P4 case, the radio plugs into the panel's module socket instead, after you cut every pin except 3V3
+   and GND. Follow the steps in the [FAQ](FAQ.md#can-the-radio-go-inside-the-panel), at your own risk.
 5. **Close it up:** put the back cover on the panel and drive the four M3 × 25 mm countersunk screws through the
    front bezel corners into the nuts. Snug, not tight.
 6. Set it on the desk and plug the panel in by USB-C.
@@ -108,7 +110,8 @@ The panel's own 8 corner screws aren't used. Keep them in case you ever go back 
 
 You can use **the MeshCore companion you already have** (the one paired with your phone app), or a **dedicated
 radio** just for the desk, such as a Seeed XIAO nRF52840 + Wio-SX1262 in the case's radio pod (powered by its
-own USB-C cable). The steps are the same either way. With your existing companion, the panel and the phone app
+own USB-C cable, or by the panel's module socket in the newer cases: see the FAQ). The steps are the same either
+way. With your existing companion, the panel and the phone app
 take turns: whichever connects first has it.
 
 1. Your radio needs the **Companion Radio (BLE)** firmware. Install it from

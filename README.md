@@ -92,7 +92,9 @@ commission at no extra cost to you, which helps me eat and keeps MESHtop free.*
   - **the companion you already have**, the one you use with the MeshCore phone app. MESHtop connects to it over
     Bluetooth the same way the app does (one at a time, so disconnect the phone first), or
   - **a dedicated radio for your desk**, such as a Seeed XIAO nRF52840 with a Wio-SX1262, which fits in the
-    case's radio pod.
+    case's radio pod. In the V2.3 and later case and the P4 case it plugs into the panel's own module socket
+    for power, **after you cut every pin except 3V3 and GND**. The steps are in the
+    [FAQ](FAQ.md#can-the-radio-go-inside-the-panel). This is at your own risk.
 
   Without a radio, MESHtop still shows CoreScope's map and channels.
 - **Optional microSD card** for offline maps, saved chats and the log file. FAT32 or exFAT on the ESP32-S3

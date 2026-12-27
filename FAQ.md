@@ -165,6 +165,34 @@ Some meshes, in the UK for one, have repeaters that only pass on messages marked
 name your local group uses. The radio keeps it, so the MeshCore phone app shows the same one. If the Region
 scope box isn't there, your radio's firmware is older than 1.15.
 
+### Can the radio go inside the panel?
+Yes, with power only. A Seeed XIAO nRF52840 with a Wio-SX1262 plugs into the panel's wireless-module socket,
+and the V2.3 and later ESP32-S3 case and the P4 case have a pod for it. **Do this at your own risk:** a mistake
+here can damage the radio or the panel.
+
+1. Flash the radio with the **Companion Radio (BLE)** firmware first, while it is still on its own USB cable.
+2. **Cut every pin on the XIAO except 3V3 and GND**, the 5V pin too. The socket's other pins carry the panel's
+   SD card and touch-screen signals, and the radio would interfere with them.
+3. Plug it in the right way round, so 3V3 and GND land on the socket's 3.3 V and GND. On the ESP32-S3 panel the
+   XIAO's USB-C port faces down. On the P4, Elecrow hasn't published the socket's pin order, so find 3.3 V and
+   GND with a multimeter first.
+4. On the ESP32-S3 panel, the acrylic frame has a bar over the socket. Use the printed frame insert that comes
+   with the case, or cut the bar out.
+5. Screw the antenna on before powering anything, and don't plug a USB cable into the XIAO while it is in the
+   socket.
+
+The socket only powers the radio. It is still a separate companion radio, and MESHtop talks to it over
+Bluetooth like any other.
+
+### Can MESHtop use Elecrow's LoRa module directly, without a companion radio?
+Not today. MESHtop talks to a MeshCore companion radio and doesn't run MeshCore's radio side itself. Building
+that in would be a big job, and it isn't planned. The XIAO in the module socket (above) puts the radio inside
+the case.
+
+### Does MESHtop support MediaMesh photos and voice?
+No. MediaMesh sends photos and voice on a second LoRa channel, which needs radio firmware that has one (Keymind
+Cascade). MESHtop works with the stock MeshCore companion firmware and is text only.
+
 ### Can the panel and the phone app use the radio at the same time?
 No. A companion radio talks to one device at a time. Whichever connects first has it.
 
