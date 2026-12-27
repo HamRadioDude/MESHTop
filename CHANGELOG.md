@@ -2,6 +2,11 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## Unreleased
+- **Linux: a sharper picture on big screens** (issue #35, iTracMan). `make -C linux SIZE=1600x960` draws the screens
+  at that size instead of scaling 800x480 up, with more map and longer lists. The default stays 800x480. See
+  `linux/README.md`.
+
 ## 3.1.54 for the CrowPanel 7" (ESP32-S3) and 4.0.5 for the ESP32-P4 panels (test builds)
 3.1.53 / 4.0.4 were test builds that weren't published; everything in them is here, and the two items on quick
 messages and the watched repeater are new.

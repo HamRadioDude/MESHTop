@@ -1,9 +1,10 @@
 // MESHtop on Linux: the screen, touch, brightness and beeper (replaces device/board.cpp).
 //
-// MESHtop's screens are laid out for 800x480. LVGL keeps drawing that 800x480 picture, and the GPU
-// scales it to fill whatever display is attached, keeping its shape (thin bars where the shapes
-// differ). Touches are mapped back through the same scaling. SDL2 picks the way to the screen: KMS/DRM
-// on a Pi with no desktop, or a window under Wayland / X (and WSLg while developing).
+// MESHtop's screens are laid out for a size chosen when it is built: 800x480, or another with
+// "make SIZE=1600x960" (see README.md). LVGL keeps drawing a picture of that size, and the GPU scales it
+// to fill whatever display is attached, keeping its shape (thin bars where the shapes differ). Touches are
+// mapped back through the same scaling. SDL2 picks the way to the screen: KMS/DRM on a Pi with no desktop, or
+// a window under Wayland / X (and WSLg while developing).
 //
 // Environment:
 //   MESHTOP_WINDOW=1        a window instead of full screen (default when a desktop is running)
@@ -25,11 +26,22 @@
 
 #include <Arduino.h>
 
+#include "device/limits.h"
 #include "paths.h"
+#include "ui/ui_int.h"
 
 namespace board {
 
-static constexpr int W = 800, H = 480;
+static constexpr int W = ui::SCR_W, H = ui::SCR_H;  // the picture: what the screens are laid out for
+
+// The sizes "make SIZE=" may choose. The layouts grow from 800x480 and can't shrink. And the map holds
+// lim::TILE_SLOTS tiles of 256x256: if one view needs more, tiles that are showing are dropped to make room and
+// asked for again for ever, and the map keeps holes.
+static constexpr int tilesAcross(int px) { return (px + 255) / 256 + 1; }  // the most that px pixels can touch
+static_assert(W >= 800 && H >= 480, "SIZE is too small: MESHtop's screens need at least 800x480");
+static_assert(tilesAcross(W) * tilesAcross(ui::MAIN_H) <= (int)lim::TILE_SLOTS,
+              "SIZE is too big: the map could need more tiles than it can hold. The largest is 1792x1116; a bigger window scales the picture up");
+
 static SDL_Window *win = nullptr;
 static SDL_Renderer *ren = nullptr;
 static SDL_Texture *tex = nullptr;
@@ -77,7 +89,7 @@ static void layout() {
     Serial.printf("[board] screen %dx%d, picture %dx%d (x%.2f%s), rotation %d\n", outW, outH, dw, dh, s, whole ? "" : ", smoothed", rotate);
 }
 
-// ---- a point on the screen (renderer pixels) -> a point in the 800x480 picture
+// ---- a point on the screen (renderer pixels) -> a point in the picture
 static bool toPicture(double sx, double sy, int &x, int &y) {
   double cx = dst.x + dst.w / 2.0, cy = dst.y + dst.h / 2.0;
   double dx = sx - cx, dy = sy - cy;
@@ -193,7 +205,7 @@ bool begin() {
 
   lv_init();
   lv_tick_set_cb(tick);
-  static constexpr int LINES = 120;  // a quarter of the screen per strip
+  static constexpr int LINES = 120;  // a quarter of an 800x480 screen per strip
   static uint16_t buf1[W * LINES], buf2[W * LINES];
   lv_display_t *d = lv_display_create(W, H);
   lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
