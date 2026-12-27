@@ -2,8 +2,14 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
-## Unreleased
-- **Linux: a sharper picture on big screens** (issue #35, iTracMan). `make -C linux SIZE=1600x960` draws the screens
+## 3.1.55 for the CrowPanel 7" (ESP32-S3) and 4.0.6 for the ESP32-P4 panels (test builds)
+- **The bot-check message now shows** (issue #33, found and worked out by iTracMan). 3.1.54 looked for a web page
+  only after the reply failed to read as data. But MESHtop reads its big replies through a filter, keeping only the
+  fields it uses, and a filtered read of a web page reports success with nothing in it: the check never ran, and
+  the panel still showed 0 nodes. The reply is now checked first (`core/webpage.h`), on the panel and in the Linux
+  build, which had no check at all. Tested on the Linux build against a stand-in bot-check server: one request,
+  then the message, with no retries. `sim/test_webpage.cpp` shows the filtered read calling the page fine.
+- **Linux: a sharper picture on big screens** (issue #35, iTracMan; by Symo). `make -C linux SIZE=1600x960` draws the screens
   at that size instead of scaling 800x480 up, with more map and longer lists. The default stays 800x480. See
   `linux/README.md`.
 
