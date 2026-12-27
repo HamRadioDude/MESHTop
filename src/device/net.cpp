@@ -41,6 +41,7 @@
 #include "web.h"
 #include "limits.h"
 #include "core/nodefile.h"
+#include "core/webpage.h"
 #include "core/server.h"
 #include "core/stamp.h"
 #include "net_int.h"
@@ -325,11 +326,14 @@ static int getJson(const std::string &url, JsonDocument &doc, const JsonDocument
     if (!sink.buf.reserve(first)) sink.buf.reserve(64 * 1024);  // grows as it can
     int got = readBody(http, sink, len, timeoutMs);
     DeserializationError err = DeserializationError::EmptyInput;
-    if (!sink.buf.empty())
+    bool page = !sink.noMem && webpage::looksLike((const char *)sink.buf.data(), sink.buf.size());
+    if (page)
+      err = DeserializationError::InvalidInput;  // see core/webpage.h: a filtered read would call it fine
+    else if (!sink.buf.empty())
       err = filter ? deserializeJson(doc, (const char *)sink.buf.data(), sink.buf.size(), DeserializationOption::Filter(*filter))
                    : deserializeJson(doc, (const char *)sink.buf.data(), sink.buf.size());
-    Serial.printf("[http] %s: %u bytes (expected %d, write %d) in %u ms, JSON %s\n", url.c_str(), (unsigned)sink.buf.size(), len, got,
-                  (unsigned)(millis() - t0), err.c_str());
+    Serial.printf("[http] %s: %u bytes (expected %d, write %d) in %u ms, %s %s\n", url.c_str(), (unsigned)sink.buf.size(), len, got,
+                  (unsigned)(millis() - t0), page ? "a web page, not" : "JSON", page ? "JSON" : err.c_str());
     if (err) {
       if (!sink.buf.empty()) {
         char head[81];
@@ -340,13 +344,7 @@ static int getJson(const std::string &url, JsonDocument &doc, const JsonDocument
           if ((unsigned char)head[i] < 32) head[i] = '.';
         Serial.printf("[http] starts: %s\n", head);
       }
-      code = sink.noMem ? -30 : sink.overflow ? -3 : -2;  // -30: not enough memory for this reply
-      // -40: a web page instead of data. Most often a bot check (Anubis and the like) in front of the server, which
-      // wants a browser to run its script first (issue #33). Not tried again: it answers the same every time.
-      size_t i = 0;
-      const char *b = (const char *)sink.buf.data();
-      while (i < sink.buf.size() && i < 16 && isspace((unsigned char)b[i])) i++;
-      if (!sink.noMem && i < sink.buf.size() && b[i] == '<') code = -40;
+      code = page ? webpage::CODE : sink.noMem ? -30 : sink.overflow ? -3 : -2;  // -30: not enough memory for this reply
     }
   }
   http.end();
@@ -360,8 +358,8 @@ static int getJson(const std::string &url, JsonDocument &doc, const JsonDocument
   return code;
 }
 
-// What the status line says when the server sent a web page instead of data (code -40)
-static const char *BOT_CHECK = "The server sent a web page, not data: it may be asking for a browser check (bot protection). Ask its owners to let /api through.";
+// What the status line says when the server sent a web page instead of data
+static const char *BOT_CHECK = webpage::MESSAGE;
 
 // Connection problems (a TLS handshake that didn't finish, a dropped or stalled socket, a busy server)
 // are usually momentary: try twice more, a little later, before reporting a failure.
@@ -544,7 +542,7 @@ static bool loadDirectory() {
                         : (code == 502 || code == 503 || code == 504) ? "CoreScope server not answering (" + std::to_string(code) + ")"
                         : code > 0 ? "CoreScope server error " + std::to_string(code)
                         : code == -2 ? "CoreScope's reply couldn't be read" : code == -3 ? "CoreScope's reply was too big" : code == -30 ? "not enough memory for CoreScope's reply"
-                        : code == -40 ? BOT_CHECK : "can't reach CoreScope";
+                        : code == webpage::CODE ? BOT_CHECK : "can't reach CoreScope";
       if (code < 0 && tlsErr[0]) why += std::string(" - ") + tlsErr;
       dirStatus(st::CONN_ERR, why);
       return false;
@@ -595,7 +593,7 @@ static bool loadDirectory() {
     int got = 0;
     if (code != 200) {
       if (total == 0) {
-        dirStatus(st::CONN_ERR, code == -40 ? std::string(BOT_CHECK) : "Node list failed (HTTP " + std::to_string(code) + ")");
+        dirStatus(st::CONN_ERR, code == webpage::CODE ? std::string(BOT_CHECK) : "Node list failed (HTTP " + std::to_string(code) + ")");
         return false;
       }
       whole = false;
