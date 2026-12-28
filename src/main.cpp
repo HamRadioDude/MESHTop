@@ -61,7 +61,8 @@ struct TileSlot {
   uint16_t *pix;
   uint32_t used;  // millis() when the map last used it
   uint32_t pass;  // the round of loop() in which the map last used it
-  // With a CARTO key: this is another map's tile, shown until CARTO's own has come (core/tilemem.h).
+  // This is a stand-in (another map's tile with a CARTO key, or a card tile with "online first"), shown until the
+  // wanted one has come (core/tilemem.h).
   bool standIn = false;
   uint8_t asked = 0;   // how often CARTO's tile has been asked for
   uint32_t askAt = 0;  // millis() when to ask next
@@ -105,7 +106,8 @@ static void trimTiles(bool tick) {
 // Squares that show a stand-in: ask for CARTO's own tile, now and then, while the map is up and Wi-Fi is on.
 // The answer comes back as an ordinary tile and is swapped in (EV_TILE below). Called once a second.
 static void upgradeTiles() {
-  if (WiFi.status() != WL_CONNECTED || dcfg.cartoKey.empty()) return;
+  bool onlineFirst = dcfg.mapSrc == 1;
+  if (WiFi.status() != WL_CONNECTED || (dcfg.cartoKey.empty() && !onlineFirst)) return;
   uint32_t now = millis(), hiddenFor = now - mapSeenAt;
   int sent = 0;
   for (auto &t : tileCache) {
@@ -118,10 +120,10 @@ static void upgradeTiles() {
     r->style = (t.key >> 60) & 1 ? "light" : "dark";
     r->gen = net::currentTileGen();
     r->upgrade = true;
-    Serial.printf("[tile] %s %d/%d/%d shows a stand-in: asking for CARTO's own (time %d)\n", r->style.c_str(), r->z, r->x, r->y, t.asked + 1);
+    if (!onlineFirst) Serial.printf("[tile] %s %d/%d/%d shows a stand-in: asking for CARTO's own (time %d)\n", r->style.c_str(), r->z, r->x, r->y, t.asked + 1);
     net::request(r);
     if (t.asked < 200) t.asked++;
-    t.askAt = now + st::tileUpgradeWaitMs(t.asked);
+    t.askAt = now + st::tileRefreshWaitMs(t.asked, onlineFirst);
     if (++sent >= 4) break;
   }
 }
@@ -1008,31 +1010,6 @@ void setup() {
 }
 
 static uint32_t loopMaxMs = 0;  // longest pass of the screen loop (without its sleep) since the last [mem] line
-// With "online first" (Map source), the map drawn at start-up comes from the card, because Wi-Fi isn't up yet. Once per
-// start, a moment after Wi-Fi has come up, let go of those tiles so the map asks again, online this time.
-static void onlineFirstReload() {
-  static bool done = false;
-  static uint32_t upAt = 0;
-  if (done) return;
-  if (WiFi.status() != WL_CONNECTED) {
-    upAt = 0;
-    return;
-  }
-  if (!upAt) upAt = st::stamp(millis());
-  if (millis() - upAt < 3000) return;
-  done = true;
-  if (dcfg.mapSrc != 1) return;
-  Serial.printf("[tile] Wi-Fi is up: loading the map again, online first (%u tiles from the start let go)\n", (unsigned)tileCache.size());
-  net::dropTiles();
-  for (auto *r : tileWanted) delete r;
-  tileWanted.clear();
-  tilePending.clear();
-  for (auto &t : tileCache) net::tilePixGive(t.pix, false);
-  tileCache.clear();
-  tileMissed.clear();
-  ui::mapChanged();
-}
-
 void loop() {
   static uint32_t nextDemo = 0, lastPublish = 0;
   uint32_t loopStart = millis();
@@ -1070,7 +1047,6 @@ void loop() {
     lastTrim = millis();
     trimTiles(true);
     upgradeTiles();
-    onlineFirstReload();
   }
   if (nodesDeferredSince && millis() - nodesDeferredSince > 60000) {  // a refresh that never finished
     nodesDeferredSince = 0;
