@@ -2,6 +2,11 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## Unreleased
+- **Wider layouts on screens larger than 800x480** (Linux builds with `SIZE`, and the ESP32-P4 panels): message boxes
+  on MESH, the page for writing a message, STATUS (observers and details) and FEED lines now use the extra width.
+  Nothing changes on the 800x480 panels.
+
 ## 3.1.55 for the CrowPanel 7" (ESP32-S3) and 4.0.6 for the ESP32-P4 panels (test builds)
 - **The bot-check message now shows** (issue #33, found and worked out by iTracMan). 3.1.54 looked for a web page
   only after the reply failed to read as data. But MESHtop reads its big replies through a filter, keeping only the
