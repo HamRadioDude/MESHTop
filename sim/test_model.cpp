@@ -518,4 +518,67 @@ int main() {
         return 1;
       }
   }
+  {  // issue #43 (Symo): a shared 1-byte hop is not put on a repeater near the map center when nothing else on the
+     // path is placed. Gainesville map, a repeater 11 miles away and one in Orlando both start with D1, and an
+     // advert from a node with no position is heard near Orlando through D1.
+    Model g;
+    g.nowMs = [] { return T; };
+    std::vector<Route> drawn;
+    g.onRoute = [&](const Route &r) { drawn.push_back(r); };
+    g.center = {29.65, -82.32};
+    g.cfg.radiusMi = 60;
+    auto KK = [](const char *b, char fill) { return std::string(b) + std::string(62, fill); };
+    g.upsertNode(KK("d1", '1'), "Near-RPT", "repeater", true, 29.80, -82.40, 0);  // 11 miles from the center
+    g.upsertNode(KK("d1", '2'), "Orlando-RPT", "repeater", true, 28.54, -81.38, 0);
+    g.upsertNode(KK("d1", '3'), "Tampa-RPT", "repeater", true, 27.95, -82.46, 0);
+    g.upsertNode(KK("e7", '4'), "Sender", "companion", true, 28.50, -81.30, 0);
+    Observer ob;
+    ob.id = KK("9a", '5');
+    ob.name = "Tower";
+    ob.hasLoc = true;
+    ob.lat = 28.60;
+    ob.lon = -81.20;
+    g.setObservers({ob});
+    g.markDirectoryReady();
+    auto through = [&](const LatLon &ll) {
+      for (auto &r : drawn)
+        for (auto &pt : r.pts)
+          if (pt.lat == ll.lat && pt.lon == ll.lon) return true;
+      return false;
+    };
+    PacketIn a;
+    a.hash = "g1";
+    a.typeName = "ADVERT";
+    a.pubKey = KK("7c", '6');  // a node with no position
+    a.hops = {"6a", "01", "0c", "f6", "a8", "d1"};
+    a.resolved = {"", "", "", "", "", ""};  // CoreScope couldn't tell either
+    a.observerId = ob.id;
+    g.handlePacket(a);
+    bool okGuess = !through({29.80, -82.40});
+    // A located sender near Orlando still places D1 on the repeater nearest to it (Radius widened so Orlando counts)
+    g.cfg.radiusMi = 150;
+    T += 1000;
+    PacketIn b;
+    b.hash = "g2";
+    b.typeName = "ADVERT";
+    b.pubKey = KK("e7", '4');
+    b.hops = {"d1"};
+    b.observerId = ob.id;
+    g.handlePacket(b);
+    bool okNear = through({28.54, -81.38}) && !through({29.80, -82.40});
+    // A 1-byte hop only one repeater has is still placed with nothing before it
+    g.upsertNode(KK("b4", '7'), "Only-B4", "repeater", true, 28.70, -81.50, 0);
+    T += 1000;
+    PacketIn c;
+    c.hash = "g3";
+    c.typeName = "ADVERT";
+    c.pubKey = KK("7c", '8');
+    c.hops = {"b4"};
+    c.observerId = ob.id;
+    g.handlePacket(c);
+    bool okUnique = through({28.70, -81.50});
+    printf("shared 1-byte hops (#43): not guessed from the map center %s, placed near a located sender %s, a unique hop still placed %s\n",
+           okGuess ? "ok" : "FAIL", okNear ? "ok" : "FAIL", okUnique ? "ok" : "FAIL");
+    if (!okGuess || !okNear || !okUnique) return 1;
+  }
 }
