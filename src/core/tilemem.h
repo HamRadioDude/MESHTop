@@ -95,22 +95,31 @@ int tileToDrop(size_t count, size_t freeBytes, bool critical, const TileLimits &
 struct TileAsk {
   bool night;     // the dark map style
   bool cartoKey;  // a CARTO key is set
-  bool upgrade;   // the map shows a stand-in for this tile and asks for CARTO's own
+  bool upgrade;   // the map shows a stand-in for this tile and asks for the wanted one
+  // Map source "online first": every tile from the card is a stand-in, until the download has worked. Before,
+  // it stayed on the screen: after a power cut the router has Wi-Fi up well before the internet is back.
+  bool onlineFirst = false;
 };
 inline bool tileWantsCarto(const TileAsk &a) { return a.night && a.cartoKey; }
 // Card worker: may it answer from the card's other maps (map packs, saved OpenStreetMap tiles)?
 // Yes, except when the map asks for CARTO's own tile to replace just such a stand-in.
-inline bool tileCardOthers(const TileAsk &a) { return !(tileWantsCarto(a) && a.upgrade); }
+inline bool tileCardOthers(const TileAsk &a) { return !((a.onlineFirst || tileWantsCarto(a)) && a.upgrade); }
 // Is a tile from the card a stand-in (another map's tile where CARTO's is wanted)?
-inline bool tileStandIn(const TileAsk &a, bool isCartoCopy) { return tileWantsCarto(a) && !isCartoCopy; }
+inline bool tileStandIn(const TileAsk &a, bool isCartoCopy) { return a.onlineFirst || (tileWantsCarto(a) && !isCartoCopy); }
 // Network task, nothing could be downloaded: tell the map the tile is missing? Not for an upgrade: the map
 // keeps its stand-in and asks again later.
-inline bool tileReportMiss(const TileAsk &a) { return !(tileWantsCarto(a) && a.upgrade); }
+inline bool tileReportMiss(const TileAsk &a) { return !((a.onlineFirst || tileWantsCarto(a)) && a.upgrade); }
 // How long the map waits before it asks for an upgrade, by how often it has asked already: soon at first,
 // then less and less often (a wrong key or a CARTO outage must not mean a request per tile every few seconds).
 inline uint32_t tileUpgradeWaitMs(int asked) {
   static const uint32_t wait[] = {2000, 30000, 60000, 120000, 240000, 480000};
   return asked < 6 ? wait[asked < 0 ? 0 : asked] : 600000;
+}
+// Online first: ask at least once a minute, so the map is current soon after the internet is back. While it is
+// down the network task's own pause (net_card.cpp) keeps this cheap.
+inline uint32_t tileRefreshWaitMs(int asked, bool onlineFirst) {
+  uint32_t w = tileUpgradeWaitMs(asked);
+  return onlineFirst && w > 60000 ? 60000 : w;
 }
 
 }  // namespace st

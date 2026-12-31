@@ -165,6 +165,16 @@ int main() {
       }
       return s;
     };
+    {  // online first: any card tile is a stand-in, only a download replaces it, a failed try stays quiet
+      st::TileAsk first = {false, false, false, true}, again = {false, false, true, true};
+      bool ok = st::tileStandIn(first, false) && st::tileCardOthers(first) && st::tileReportMiss(first) &&
+                !st::tileCardOthers(again) && !st::tileReportMiss(again);
+      for (int i = 0; i < 20; i++) ok = ok && st::tileRefreshWaitMs(i, true) <= 60000 && st::tileRefreshWaitMs(i, false) == st::tileUpgradeWaitMs(i);
+      if (!ok) {
+        printf("FAIL map tile sources, online first\n");
+        return 1;
+      }
+    }
     int wrong = 0, empty = 0, mismarked = 0, noisy = 0;
     for (int m = 0; m < 64; m++) {
       bool night = m & 1, key = m & 2, online = m & 4, cartoOnCard = m & 8, otherOnCard = m & 16, cartoReachable = m & 32;

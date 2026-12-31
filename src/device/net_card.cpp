@@ -572,13 +572,14 @@ std::atomic<bool> hasCarto{false};  // a CARTO key is set (cfg belongs to the ne
 // saved it earlier; otherwise the card's other maps (packs and folders), which the map then treats as a
 // stand-in (core/tilemem.h). invert: the tile is a normal light map that must be darkened for night.
 static bool cardTile(const Req &r, std::vector<uint8_t> &png, const char *&from, bool &invert) {
-  st::TileAsk ask = {cartoStyle(r.style), hasCarto.load(), r.upgrade};
+  st::TileAsk ask = {cartoStyle(r.style), hasCarto.load(), r.upgrade, mapSrc == 1};
   if (st::tileWantsCarto(ask) && sdRead(tilePath(cartoDir(r.style), r.z, r.x, r.y), png)) {
     from = "SD (CARTO)";
     invert = false;
     return true;
   }
   png.clear();
+  if (ask.onlineFirst && ask.upgrade) return false;  // online first: only a download replaces a stand-in
   if (!st::tileCardOthers(ask)) return false;  // an upgrade: only CARTO's own tile will do
   invert = r.style == "dark";
   return sdTile(r.z, r.x, r.y, png, from);
@@ -701,6 +702,7 @@ void doTile(const Req &r, bool online) {
   bool invert = r.style == "dark" && !carto;
   bool fromSd = !r.sdTried && cardTile(r, png, from, invert);  // normally the card worker has looked already
   if (!fromSd && r.sdFallback && sdOk && netPaused()) fromSd = cardTile(r, png, from, invert);  // online first, but offline for now
+  if (r.upgrade && r.sdFallback && netPaused()) return;  // offline for now: the map keeps its stand-in
   int expectLen = -1;  // Content-Length of a download, to tell a cut-off download from a bad picture
   // Not enough internal RAM for another secure connection: skip this tile for now rather than starve Wi-Fi and
   // Bluetooth. The map asks for it again later. If that goes on for minutes, close the idle CoreScope connection
@@ -773,11 +775,11 @@ void doTile(const Req &r, bool online) {
     png.clear();
     fromSd = cardTile(r, png, from, invert);
   }
-  st::TileAsk ask = {cartoStyle(r.style), carto, r.upgrade};
+  st::TileAsk ask = {cartoStyle(r.style), carto, r.upgrade, mapSrc == 1};
   // CARTO's tile for a square that shows a stand-in couldn't be had (offline, short of memory, a wrong key, a
   // failed download): say nothing. The map keeps the stand-in and asks again later.
   if (!fromSd && png.empty() && !st::tileReportMiss(ask)) {
-    Serial.printf("[tile] %s %d/%d/%d: CARTO's tile not fetched this time (%s); the map keeps its stand-in\n", r.style.c_str(), r.z, r.x, r.y, from);
+    if (carto) Serial.printf("[tile] %s %d/%d/%d: CARTO's tile not fetched this time (%s); the map keeps its stand-in\n", r.style.c_str(), r.z, r.x, r.y, from);
     return;
   }
   finishTile(r, png, fromSd, from, invert, expectLen, carto, nullptr, fromSd && st::tileStandIn(ask, !strcmp(from, "SD (CARTO)")));
@@ -834,7 +836,7 @@ void cardTask(void *) {
       char heal[64] = "";
       if (!strcmp(from, "maps/osm")) snprintf(heal, sizeof heal, "/maps/osm/%d/%d/%d.png", r->z, r->x, r->y);
       else if (!strcmp(from, "SD (CARTO)")) snprintf(heal, sizeof heal, "%s", tilePath(cartoDir(r->style), r->z, r->x, r->y).c_str());
-      st::TileAsk ask = {cartoStyle(r->style), hasCarto.load(), r->upgrade};
+      st::TileAsk ask = {cartoStyle(r->style), hasCarto.load(), r->upgrade, mapSrc == 1};
       if (finishTile(*r, png, true, from, invert, -1, false, heal[0] ? heal : nullptr, st::tileStandIn(ask, !strcmp(from, "SD (CARTO)")))) {
         delete r;
       } else {  // a damaged copy was deleted: download it again
