@@ -62,10 +62,12 @@ static String select(const char *name, const char *label, const std::string &v, 
 
 // Public CoreScope servers run by local meshes. Checked against MESHtop's API (Nov 2026; NashMesh,
 // NodakMesh, Michigan, Mesh Rheinland and Mayo Mesh Dec 2026: node list, observers and channels).
+// MemMesh: asked for by one of its users (issue #45, Dec 2026), not checked from here.
 static const std::vector<std::pair<const char *, const char *>> KNOWN_SERVERS = {
     {"https://corescope.chicagolandmesh.org", "Chicagoland Mesh (Chicago, IL)"},
     {"https://analyzer.cascadiamesh.org", "CascadiaMesh (Pacific Northwest: Portland, Eugene)"},
     {"https://analyzer.mc.flmesh.us", "Florida Mesh (Florida)"},
+    {"https://analyzer.memmesh.com", "MemMesh"},
     {"https://corescope.timmins.net", "Michigan (Detroit, Grand Rapids, Flint, Saginaw)"},
     {"https://corescope.mspmesh.org", "MSP Mesh (Minneapolis-St. Paul, MN)"},
     {"https://analyzer.nashme.sh", "NashMesh (Nashville, TN)"},
