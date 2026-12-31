@@ -484,11 +484,11 @@ static FRow &feedRow(size_t i) {
     lv_obj_center(r.tag);
     r.who = mkLabel(r.box, F18, C_TEXT);
     lv_obj_set_pos(r.who, 122, 8);
-    lv_obj_set_width(r.who, 590);
+    lv_obj_set_width(r.who, 590 + XW);
     oneLine(r.who);
     r.det = mkLabel(r.box, F14, C_DIM);
     lv_obj_set_pos(r.det, 122, 33);
-    lv_obj_set_width(r.det, 600);
+    lv_obj_set_width(r.det, 600 + XW);
     oneLine(r.det);
     r.ago = mkLabel(r.box, F14, C_DIM2);
     lv_obj_align(r.ago, LV_ALIGN_RIGHT_MID, -14, 0);
@@ -913,16 +913,16 @@ static void buildStatus(lv_obj_t *s) {
     lv_obj_set_pos(l, 14, 10 + i * 23);
     stInfo[i] = mkLabel(info, F14, C_TEXT, "-");
     lv_obj_set_pos(stInfo[i], 100, 10 + i * 23);
-    lv_obj_set_width(stInfo[i], i == 0 || i == 4 || i == 6 ? 262 : 356);
+    lv_obj_set_width(stInfo[i], (i == 0 || i == 4 || i == 6 ? 262 : 356) + XW / 2);
     oneLine(stInfo[i]);
   }
   lv_obj_t *dsBtn = mkBtn(info, "Change", [](lv_event_t *) { showDataSource(); }, nullptr, C_BTN, C_ACC, F14);
   lv_obj_set_size(dsBtn, 86, 30);
-  lv_obj_set_pos(dsBtn, 370, 4);
+  lv_obj_set_pos(dsBtn, 370 + XW / 2, 4);
   // screen dimming when left alone (also on the settings page)
   lv_obj_t *wifiBtn = mkBtn(info, "Wi-Fi", [](lv_event_t *) { showWifiSetup(); }, nullptr, C_BTN, C_ACC, F14);
   lv_obj_set_size(wifiBtn, 86, 30);
-  lv_obj_set_pos(wifiBtn, 370, 96);
+  lv_obj_set_pos(wifiBtn, 370 + XW / 2, 96);
   // Panels with a separate Wi-Fi/Bluetooth chip: shown only while its firmware needs updating.
   chipLbl = mkLabel(info, F12, C_STAR, "");
   lv_obj_set_width(chipLbl, 440 + XW / 2);
@@ -945,7 +945,7 @@ static void buildStatus(lv_obj_t *s) {
   hide(chipBtn, true);
   lv_obj_t *dimBtn = mkBtn(info, "Dimming", [](lv_event_t *) { showDimChoice(); }, nullptr, C_BTN, C_ACC, F14);
   lv_obj_set_size(dimBtn, 86, 30);
-  lv_obj_set_pos(dimBtn, 370, 142);
+  lv_obj_set_pos(dimBtn, 370 + XW / 2, 142);
   // long status / error text scrolls so the reason is always readable
   for (int i : {3, 5, 6}) {
     lv_label_set_long_mode(stInfo[i], LV_LABEL_LONG_SCROLL_CIRCULAR);
@@ -991,7 +991,7 @@ static void buildStatus(lv_obj_t *s) {
   // radio only: what your radio is doing, in place of CoreScope's observers
   radioBox = mkLabel(op, F14, C_TEXT, "");
   lv_obj_set_pos(radioBox, 12, 40);
-  lv_obj_set_width(radioBox, 272);
+  lv_obj_set_width(radioBox, 272 + XW / 2);
   lv_label_set_long_mode(radioBox, LV_LABEL_LONG_WRAP);
   hide(radioBox, true);
 
@@ -1187,7 +1187,7 @@ static void renderObservers() {
   for (size_t i = 0; i < n; i++) {
     while (obsRows.size() <= i) {
       lv_obj_t *r = mkBox(obsList, C_PANEL);
-      lv_obj_set_size(r, 272, 40);
+      lv_obj_set_size(r, 272 + XW / 2, 40);
       lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
       lv_obj_set_style_border_width(r, 1, 0);
       lv_obj_set_style_border_color(r, lv_color_hex(T.obsLine), 0);
@@ -1197,7 +1197,7 @@ static void renderObservers() {
       lv_obj_align(d, LV_ALIGN_LEFT_MID, 0, 0);
       lv_obj_t *nm = mkLabel(r, F14, C_TEXT);
       lv_obj_set_pos(nm, 16, 3);
-      lv_obj_set_width(nm, 180);
+      lv_obj_set_width(nm, 180 + XW / 2);
       oneLine(nm);
       lv_obj_t *sub = mkLabel(r, F12, C_DIM2);
       lv_obj_set_pos(sub, 16, 22);

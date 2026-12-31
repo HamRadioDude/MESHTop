@@ -7,6 +7,9 @@ Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A 
   well before the internet, so the panel drew the map from the card and kept it until the map source was switched by
   hand. A tile from the card now stays on the screen as a stand-in and is asked for again, at most once a minute,
   until the download has worked. After the internet is back this can take up to about 4 minutes.
+- **Wider layouts on screens larger than 800x480** (Linux builds with `SIZE`, and the ESP32-P4 panels): message boxes
+  on MESH, the page for writing a message, STATUS (observers and details) and FEED lines now use the extra width.
+  Nothing changes on the 800x480 panels.
 
 ## 3.1.55 for the CrowPanel 7" (ESP32-S3) and 4.0.6 for the ESP32-P4 panels (test builds)
 - **The bot-check message now shows** (issue #33, found and worked out by iTracMan). 3.1.54 looked for a web page
