@@ -298,7 +298,7 @@ static void updateTopBar() {
   {
     Companion *r = P->radio();
     int mv = r && r->state == R_READY ? r->battMv : -1;
-    if (mv > 2500) {  // below that it isn't a battery reading (no battery fitted)
+    if (battFitted(mv)) {
       int pc = battPercent(mv);
       const char *ic = pc >= 80 ? LV_SYMBOL_BATTERY_FULL : pc >= 55 ? LV_SYMBOL_BATTERY_3 : pc >= 30 ? LV_SYMBOL_BATTERY_2
                        : pc >= 10 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
@@ -1149,7 +1149,8 @@ static void renderStatus() {
     else if (rad->state != R_READY) t = std::string(radioStateName(rad->state)) + "\n" + rad->status;
     else {
       t = (rad->selfName.empty() ? std::string("Connected") : rad->selfName) + "\n";
-      if (rad->battMv > 0) t += "Battery " + std::to_string(rad->battMv / 1000) + "." + std::to_string(rad->battMv % 1000 / 100) + " V\n";
+      if (battFitted(rad->battMv)) t += "Battery " + std::to_string(rad->battMv / 1000) + "." + std::to_string(rad->battMv % 1000 / 100) + " V\n";
+      else if (rad->battMv >= 0) t += "No battery on the radio\n";
       t += std::to_string(rad->contacts.size()) + " contacts, " + std::to_string(mapNodesOnMap()) + " on the map\n";
       t += std::to_string(M->pktPerMin(now)) + " packets heard in the last minute";
     }

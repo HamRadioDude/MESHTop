@@ -2600,10 +2600,12 @@ static void renderMyRadio() {
   oneLine(nm);
   lv_obj_set_pos(mkLabel(head, F12, C_DIM, ("ID " + r->selfKey.substr(0, 8) + "  |  " + r->devName).c_str()), 68, 34);
   std::string hw = r->model.empty() ? "" : r->model + "  " + r->fwVersion;
-  if (r->battMv > 0) {
+  if (battFitted(r->battMv)) {
     char b[32];
     snprintf(b, sizeof b, "%sBattery %.2f V", hw.empty() ? "" : "\n", r->battMv / 1000.0);
     hw += b;
+  } else if (r->battMv >= 0) {
+    hw += hw.empty() ? "No battery" : "\nNo battery";
   }
   if (!hw.empty()) wrapLabel(id, F12, C_DIM, hw);
   lv_obj_t *er = mkRow(id);
@@ -3065,7 +3067,7 @@ static void renderRail() {
   RadioState s = r ? r->state : R_OFF;
   uint32_t dot = s == R_READY ? 0x3DDC97 : s == R_ERROR ? 0xFF7A59 : (s == R_OFF || !on) ? 0x5A6675 : 0xFFB547;
   lv_obj_set_style_bg_color(railDot, lv_color_hex(dot), 0);
-  std::string t = !on ? "Radio off" : s == R_READY ? (r->battMv > 0 ? "Radio on\n" + std::to_string(r->battMv / 1000) + "." + std::to_string(r->battMv % 1000 / 100) + " V" : "Radio on")
+  std::string t = !on ? "Radio off" : s == R_READY ? (battFitted(r->battMv) ? "Radio on\n" + std::to_string(r->battMv / 1000) + "." + std::to_string(r->battMv % 1000 / 100) + " V" : "Radio on")
                                     : radioStateName(s);
   lv_label_set_text(railStatus, t.c_str());
   lv_obj_set_style_pad_left(railStatus, 16, 0);
