@@ -13,6 +13,10 @@
 
 namespace st {
 
+// Is the radio's battery reading a real battery? A radio with no battery fitted reports what its floating battery
+// pin happens to read, often about 0.1 V (issue #48: a XIAO powered over USB). No lithium cell sits below 2.5 V.
+inline bool battFitted(int mv) { return mv > 2500; }
+
 enum RadioState : uint8_t { R_OFF = 0, R_SCANNING, R_CONNECTING, R_PAIRING, R_SYNCING, R_READY, R_ERROR };
 const char *radioStateName(RadioState s);
 
@@ -205,7 +209,7 @@ class Companion {
   std::string selfName, selfKey, fwVersion, model;
   double freqMHz = 0, bwKHz = 0;
   int sf = 0, cr = 0, txPower = 0, maxTxPower = 22, maxChannels = 8;
-  int battMv = -1;
+  int battMv = -1;  // see battFitted()
   bool hasSelfLoc = false;
   double selfLat = 0, selfLon = 0;
   uint8_t multiAcks = 0, locPolicy = 0, telemetry = 0, manualAdd = 0;

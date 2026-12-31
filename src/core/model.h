@@ -259,7 +259,7 @@ class Model {
 
   // tests: the node a hop's prefix stands for, found the quick way (drawers) or by going through all nodes
   Node *nodeByPrefixForTest(const std::string &prefix, const LatLon &near, bool allNodes) {
-    return allNodes ? nodeByPrefixScan(lowerForTest(prefix), near, nullptr) : nodeByPrefix(prefix, &near);
+    return allNodes ? nodeByPrefixScan(lowerForTest(prefix), near, nullptr, true) : nodeByPrefix(prefix, &near);
   }
   static std::string lowerForTest(std::string s) {
     for (char &c : s) c = (char)tolower((unsigned char)c);
@@ -283,8 +283,8 @@ class Model {
   int routeBudget_ = 12;
   int64_t budgetAt_ = 0;
 
-  Node *nodeByPrefix(const std::string &prefix, const LatLon *near);
-  Node *nodeByPrefixScan(const std::string &p, const LatLon &ref, const std::vector<int> *only);
+  Node *nodeByPrefix(const std::string &prefix, const LatLon *near, bool mayGuess = true);
+  Node *nodeByPrefixScan(const std::string &p, const LatLon &ref, const std::vector<int> *only, bool mayGuess);
   // Nodes with a position, sorted into 256 drawers by the first byte of their key (3.1.44). A hop in a packet
   // is the first one to three bytes of a repeater's key, and every hop of every copy of every packet was looked
   // up by going through all nodes: on NashMesh (775 nodes kept, 28 observers) that took up to half of the

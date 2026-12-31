@@ -204,7 +204,9 @@ void Model::markDirectoryReady() {
 
 static int hexVal(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
 // The nearest node (to ref) whose key begins with p: among all nodes, or among the ones listed in `only`.
-Node *Model::nodeByPrefixScan(const std::string &p, const LatLon &ref, const std::vector<int> *only) {
+// mayGuess false: ref says nothing about where the packet was (nothing on its path is placed yet), so a short
+// prefix that several nodes share stays unplaced instead of going to whichever is nearest ref (issue #43).
+Node *Model::nodeByPrefixScan(const std::string &p, const LatLon &ref, const std::vector<int> *only, bool mayGuess) {
   Node *best = nullptr;
   double bestD = 1e18;
   int count = 0;
@@ -224,16 +226,16 @@ Node *Model::nodeByPrefixScan(const std::string &p, const LatLon &ref, const std
     for (auto &n : nodes) look(n);
   }
   if (!best) return nullptr;
-  if (p.size() <= 2 && count > 1 && bestD > 40) return nullptr;  // 1-byte prefixes collide a lot
+  if (p.size() <= 2 && count > 1 && (!mayGuess || bestD > 40)) return nullptr;  // 1-byte prefixes collide a lot
   if (bestD > 250) return nullptr;
   return best;
 }
-Node *Model::nodeByPrefix(const std::string &prefix0, const LatLon *near) {
+Node *Model::nodeByPrefix(const std::string &prefix0, const LatLon *near, bool mayGuess) {
   std::string p = lower(prefix0);
   if (p.empty()) return nullptr;
   LatLon ref = near ? *near : center;
   int hi = p.size() >= 2 ? hexVal(p[0]) : -1, lo = p.size() >= 2 ? hexVal(p[1]) : -1;
-  if (hi < 0 || lo < 0) return nodeByPrefixScan(p, ref, nullptr);  // half a byte, or not hex: the long way
+  if (hi < 0 || lo < 0) return nodeByPrefixScan(p, ref, nullptr, mayGuess);  // half a byte, or not hex: the long way
   if (prefixDirty_ || prefixBuiltFor_ != nodes.size()) {
     prefixIdx_.assign(256, {});
     for (size_t i = 0; i < nodes.size(); i++) {
@@ -245,7 +247,7 @@ Node *Model::nodeByPrefix(const std::string &prefix0, const LatLon *near) {
     prefixBuiltFor_ = nodes.size();
     prefixDirty_ = false;
   }
-  return nodeByPrefixScan(p, ref, &prefixIdx_[hi * 16 + lo]);
+  return nodeByPrefixScan(p, ref, &prefixIdx_[hi * 16 + lo], mayGuess);
 }
 
 // ---------------- packets ----------------
@@ -323,8 +325,10 @@ void Model::handlePacket(const PacketIn &p) {
     Node *n = nullptr;
     if (useResolved && !p.resolved[i].empty()) n = findKey(lower(p.resolved[i]));
     if (!n) {
+      // Nearest to the last hop placed. With nothing placed yet the map center is no clue to where the packet
+      // was: a shared 1-byte hop is then left out rather than put on a repeater near you (issue #43, Symo).
       LatLon nearLL = pts.empty() ? center : pts.back().ll;
-      n = nodeByPrefix(p.hops[i], &nearLL);
+      n = nodeByPrefix(p.hops[i], &nearLL, !pts.empty());
     }
     if (n && n->hasLoc) push({n->lat, n->lon}, n->key);
   }
