@@ -2,12 +2,22 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
-## Not released yet
-- **"Online first" now replaces the card's map once the internet is back.** After a power cut the router has Wi-Fi up
+## 3.1.56 for the CrowPanel 7" (ESP32-S3) and 4.0.7 for the ESP32-P4 panels (test builds)
+- **No more lines from a repeater near you that never relayed the packet** (issue #43, found and measured by Symo).
+  A one-byte hop that several repeaters share was put on the one nearest the map center when nothing else on the
+  path had a place yet. The map center says nothing about where the packet was, so a repeater near you could be
+  given a far-away repeater's traffic, and the packet then passed the area filter too. Such a hop is now left out,
+  as CoreScope's own page does. Hops after a placed one still go to the nearest match, and a hop only one repeater
+  has is still placed. `sim/test_model.cpp` replays Symo's Gainesville example.
+- **MemMesh** (analyzer.memmesh.com) is in the CoreScope server list (issue #45, geronc).
+- **"No battery" instead of a made-up voltage** (issue #48, silaradams). A radio with no battery fitted reports
+  whatever its battery pin floats to, often about 0.1 V. Readings under 2.5 V now show as "No battery" on STATUS
+  and MY RADIO, and the top bar's battery shows only for a real one, as before.
+- **"Online first" now replaces the card's map once the internet is back** (OE9MHV). After a power cut the router has Wi-Fi up
   well before the internet, so the panel drew the map from the card and kept it until the map source was switched by
   hand. A tile from the card now stays on the screen as a stand-in and is asked for again, at most once a minute,
   until the download has worked. After the internet is back this can take up to about 4 minutes.
-- **Wider layouts on screens larger than 800x480** (Linux builds with `SIZE`, and the ESP32-P4 panels): message boxes
+- **Wider layouts on screens larger than 800x480** (Symo; Linux builds with `SIZE`, and the ESP32-P4 panels): message boxes
   on MESH, the page for writing a message, STATUS (observers and details) and FEED lines now use the extra width.
   Nothing changes on the 800x480 panels.
 
