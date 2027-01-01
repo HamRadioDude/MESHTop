@@ -40,6 +40,8 @@ class Platform {
   // (CoreScope never contacted). Applies at once and saves.
   virtual void setDataSource(const std::string &) {}
   virtual void setDimMode(const std::string &) {}  // "auto" (at night) | "always" | "off"
+  virtual int brightness() { return 100; }          // the screen's full brightness, 10..100 % (issue #51)
+  virtual void setBrightness(int) {}                // saved; the next setBacklight() uses it
 
   virtual ConnState conn() = 0;
   virtual std::string connMsg() = 0;
