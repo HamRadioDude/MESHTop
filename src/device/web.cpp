@@ -287,6 +287,8 @@ static void handleRoot() {
   }
   h += "<p class=h>Names of nodes, people and channels are shown with their emoji. Untick this for plain names. Emoji in messages are always shown.</p>";
   h += numF("bright", "Brightness (%)", c.brightness, 10, 100);
+  h += select("chatfont", "Chat text size", std::to_string(s.chatFont), {{"14", "Small"}, {"16", "Normal"}, {"18", "Large"}});
+  h += "<p class=h>Brightness and chat text size can also be changed on the panel: STATUS, then Screen.</p>";
   h += numF("ambient", "Go back to the map when untouched for (minutes, 0 = never)", s.idleMin, 0, 240);
   h += select("dim", "When untouched", s.dimMode, {{"auto", "Dim at night (sunset to sunrise)"}, {"always", "Dim always"}, {"blanknight", "Turn the screen off at night"},
                {"blank", "Turn the screen off always"}, {"off", "Never (stay bright)"}});
@@ -372,6 +374,10 @@ static void handleSave() {
   c.brightness = argInt("bright", c.brightness, 10, 100);
   s.idleMin = argInt("ambient", s.idleMin, 0, 240);
   s.dimMode = arg("dim");
+  if (server.hasArg("chatfont")) {
+    int cf = atoi(arg("chatfont").c_str());
+    s.chatFont = cf == 14 || cf == 18 ? cf : 16;
+  }
   if (server.hasArg("tz")) c.tz = arg("tz");
   std::string data = arg("data");
   if (data == "radio") s.useCoreScope = false, s.radioOn = true;

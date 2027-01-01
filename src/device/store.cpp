@@ -55,6 +55,8 @@ void load(DeviceCfg &c, Lists &l) {
   s.idleMin = p.getInt("ambient", s.idleMin);  // key kept from the old screensaver setting
   s.feedFolded = p.getBool("feedfold", s.feedFolded);
   s.dimMode = getS(p, "dim", s.dimMode);
+  s.chatFont = p.getInt("chatfont", s.chatFont);
+  if (s.chatFont != 14 && s.chatFont != 18) s.chatFont = 16;
   s.theme = getS(p, "theme", s.theme);
   s.radioOn = p.getBool("radio", s.radioOn);
   s.useCoreScope = p.getBool("cs", s.useCoreScope);
@@ -105,6 +107,7 @@ void saveCfg(const DeviceCfg &c) {
   p.putInt("ambient", s.idleMin);
   p.putBool("feedfold", s.feedFolded);
   p.putString("dim", s.dimMode.c_str());
+  p.putInt("chatfont", s.chatFont);
   p.putString("theme", s.theme.c_str());
   p.putBool("radio", s.radioOn);
   p.putBool("cs", s.useCoreScope);
