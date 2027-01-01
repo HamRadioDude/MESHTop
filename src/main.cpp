@@ -287,6 +287,11 @@ class DevicePlatform : public st::Platform {
     model.cfg.dimMode = mode;
     saveSettings();
   }
+  int brightness() override { return dcfg.brightness; }
+  void setBrightness(int pct) override {
+    dcfg.brightness = pct < 10 ? 10 : pct > 100 ? 100 : pct;
+    saveSettings();
+  }
   void radioEnable(bool on) override {
     if (!on && model.cfg.radioOnly()) {  // no radio and no CoreScope would leave nothing to show
       setDataSource("corescope");
