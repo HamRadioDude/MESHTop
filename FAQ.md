@@ -193,6 +193,20 @@ the case.
 No. MediaMesh sends photos and voice on a second LoRa channel, which needs radio firmware that has one (Keymind
 Cascade). MESHtop works with the stock MeshCore companion firmware and is text only.
 
+### I run a CoreScope server behind a bot check. What does MESHtop need?
+A MESHtop panel is not a browser, so it cannot pass a bot check (Anubis, Cloudflare and the like), and it will say
+so instead of showing a map. It only reads data. Let these paths through without the check, under wherever your
+CoreScope lives:
+
+- `/api/observers`
+- `/api/nodes` (also `/api/nodes/search` and `/api/nodes/<key>`)
+- `/api/channels` (and `/api/channels/<name>`)
+- `/ws` (the live feed, a WebSocket)
+
+Allowing `/api/*` and `/ws` covers all of it. Every request carries a User-Agent that starts with `MESHtop/`, if
+you would rather allow by client. MESHtop never sends anything from a user's radio to your server. Open an issue
+once it is open and your server can go in the built-in list.
+
 ### Can the panel and the phone app use the radio at the same time?
 No. A companion radio talks to one device at a time. Whichever connects first has it.
 
@@ -222,7 +236,7 @@ off at night, turn the screen off always, or never. After the idle time (**Go ba
 for**, on the same page; 0 means never) the panel returns to the map and dims or goes dark. A touch brings it
 back. With the screen off, the first touch only turns it on, so you can't press something you couldn't see.
 MESHtop keeps running while the screen is dark. Screen off is new in 3.1.41; the same choice is on the panel
-under STATUS > Dimming.
+under STATUS > Screen > Dimming.
 
 ### The picture jitters at high brightness (ESP32-S3 panel)
 Some V1.5 boards do this: after a few minutes at full brightness part of the screen shakes, and it stops the moment

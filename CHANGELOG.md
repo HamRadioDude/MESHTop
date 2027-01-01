@@ -2,6 +2,14 @@
 
 Updates keep your settings: flash the UPDATE file at 0x10000 without erasing. A new panel needs the FULL file at 0x0.
 
+## 3.1.57 for the CrowPanel 7" (ESP32-S3) and 4.0.8 for the ESP32-P4 panels (test builds)
+- **Brightness on the panel itself** (issue #51, silaradams). STATUS, then Screen: minus and plus change the
+  brightness in steps of 10, between 10% and 100%, and it is saved. Before, only the settings page could.
+- **Chat text size** (issue #50, silaradams). STATUS, then Screen: Small, Normal or Large for the message text on
+  MESH. Also on the settings page.
+- The STATUS button "Dimming" is now "Screen"; the dimming choices are one tap further in.
+- FAQ: what a CoreScope server behind a bot check needs to let through for MESHtop (issue #33).
+
 ## 3.1.56 for the CrowPanel 7" (ESP32-S3) and 4.0.7 for the ESP32-P4 panels (test builds)
 - **No more lines from a repeater near you that never relayed the packet** (issue #43, found and measured by Symo).
   A one-byte hop that several repeaters share was put on the one nearest the map center when nothing else on the
