@@ -943,7 +943,7 @@ static void buildStatus(lv_obj_t *s) {
   lv_obj_set_pos(chipBtn, 12, MAIN_H - 96 - 46);
   hide(chipLbl, true);
   hide(chipBtn, true);
-  lv_obj_t *dimBtn = mkBtn(info, "Dimming", [](lv_event_t *) { showDimChoice(); }, nullptr, C_BTN, C_ACC, F14);
+  lv_obj_t *dimBtn = mkBtn(info, "Screen", [](lv_event_t *) { showScreenCard(); }, nullptr, C_BTN, C_ACC, F14);
   lv_obj_set_size(dimBtn, 86, 30);
   lv_obj_set_pos(dimBtn, 370 + XW / 2, 142);
   // long status / error text scrolls so the reason is always readable
@@ -1004,6 +1004,7 @@ static void buildStatus(lv_obj_t *s) {
 }
 static void updateDim();
 void showDimChoice();
+void showScreenCard();
 static void chooseDataSource(const char *mode) {
   hide(dsPanel, true);
   P->setDataSource(mode);
@@ -1824,6 +1825,75 @@ static void updateDim() {
   }
 }
 void touched() {}
+
+// STATUS > Screen: brightness and chat text size on the panel itself (issues #51 and #50), and the way to the
+// dimming choices. Both are saved as they are changed.
+static lv_obj_t *scrBright, *scrFont[3];
+static void screenCardShow() {
+  char b[16];
+  snprintf(b, sizeof b, "%d%%", P->brightness());
+  lv_label_set_text(scrBright, b);
+  static const int sizes[3] = {14, 16, 18};
+  for (int i = 0; i < 3; i++) {
+    bool on = M->cfg.chatFont == sizes[i];
+    setBtnColors(scrFont[i], on ? C_ACC : C_BTN, on ? T.onAcc : C_TEXT);
+  }
+}
+static void brightStep(int d) {
+  P->setBrightness(P->brightness() + d);
+  lastBacklight = -1;  // so updateDim() sets the backlight again, at the new brightness
+  updateDim();
+  screenCardShow();
+}
+void showScreenCard() {
+  lv_obj_clean(dsPanel);
+  lv_obj_t *card = mkBox(dsPanel, C_PANEL);
+  lv_obj_set_size(card, 520, LV_SIZE_CONTENT);
+  lv_obj_center(card);
+  lv_obj_set_style_radius(card, 14, 0);
+  lv_obj_set_style_border_width(card, 1, 0);
+  lv_obj_set_style_border_color(card, lv_color_hex(C_LINE), 0);
+  lv_obj_set_style_pad_all(card, 16, 0);
+  lv_obj_set_style_pad_row(card, 12, 0);
+  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+  mkLabel(card, F18, C_TEXT, "Screen");
+  auto row = [&](const char *name) {
+    lv_obj_t *r = lv_obj_create(card);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_size(r, 488, 44);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(r, 10, 0);
+    lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_width(mkLabel(r, F16, C_TEXT, name), 150);
+    return r;
+  };
+  lv_obj_t *br = row("Brightness");
+  lv_obj_set_size(mkBtn(br, LV_SYMBOL_MINUS, [](lv_event_t *) { brightStep(-10); }, nullptr, C_BTN, C_TEXT, F18), 64, 40);
+  scrBright = mkLabel(br, F18, C_ACC, "");
+  lv_obj_set_width(scrBright, 70);
+  lv_obj_set_style_text_align(scrBright, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_size(mkBtn(br, LV_SYMBOL_PLUS, [](lv_event_t *) { brightStep(10); }, nullptr, C_BTN, C_TEXT, F18), 64, 40);
+  lv_obj_t *fr = row("Chat text size");
+  static const char *names[3] = {"Small", "Normal", "Large"};
+  for (int i = 0; i < 3; i++) {
+    scrFont[i] = mkBtn(fr, names[i], [](lv_event_t *e) {
+      static const int sizes[3] = {14, 16, 18};
+      M->cfg.chatFont = sizes[(int)(intptr_t)lv_event_get_user_data(e)];
+      P->saveSettings();
+      radioChatFontChanged();
+      screenCardShow();
+    }, (void *)(intptr_t)i, C_BTN, C_TEXT, F14);
+    lv_obj_set_size(scrFont[i], 96, 40);
+  }
+  lv_obj_t *dr = row("When left alone");
+  lv_obj_set_size(mkBtn(dr, "Dimming...", [](lv_event_t *) { showDimChoice(); }, nullptr, C_BTN, C_ACC, F14), 140, 40);
+  lv_obj_t *done = mkBtn(card, "Done", [](lv_event_t *) { hide(dsPanel, true); }, nullptr, C_BTN, C_TEXT, F14);
+  lv_obj_set_size(done, 120, 38);
+  screenCardShow();
+  hide(dsPanel, false);
+  lv_obj_move_foreground(dsPanel);
+}
 
 // Untouched for a while (Settings: idle minutes): go back to the live map and dim (at night by default).
 // The first touch brings the brightness back and works as normal; there is no separate screensaver.

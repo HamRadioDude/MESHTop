@@ -49,7 +49,8 @@ void openFind(const char *query);
 void openAlerts();
 bool tabShown(int screen);  // simulator: is this tab on the bar (0 MAP, 1 FEED, 2 CHATTER, 3 MY NODES, 4 MESH, 5 STATUS)
 void showDataSource();      // the data source choices (STATUS > Data > Change)
-void showDimChoice();      // screen dimming choices (STATUS > Dimming)
+void showDimChoice();      // screen dimming choices (STATUS > Screen > Dimming)
+void showScreenCard();     // brightness, chat text size and dimming (STATUS > Screen)
 void closeChooser();       // simulator: close the data source / dimming chooser
 void selectPersonForTest(const std::string &key);  // simulator: MESH > People, this contact selected
 void focusResultForTest(int which);

@@ -108,6 +108,7 @@ int radioUnread();
 bool radioComposeOpen();
 bool radioViewing(const std::string &convId);
 void radioToastCb(bool ok, const std::string &text);
+void radioChatFontChanged();  // the chat text size setting changed: draw the open chat again
 void radioShowSection(const char *name);
 // shared full-screen keyboard prompt (ui_radio.cpp); return false from cb to keep it open
 void askText(const std::string &title, const std::string &hint, const std::string &initial, int maxLen, const char *okLabel,

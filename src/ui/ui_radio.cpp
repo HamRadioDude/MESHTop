@@ -1742,6 +1742,10 @@ static MsgRow &msgRow(size_t i) {
   }
   return msgRows[i];
 }
+void radioChatFontChanged() {
+  dirty[SEC_CHATS] = true;
+  renderChats();
+}
 static void renderChats() {
   Companion *r = R();
   if (quickRow && quickShown != M->cfg.quickMsgs) buildQuick();  // changed on the settings page
@@ -1803,7 +1807,7 @@ static void renderChats() {
       std::string metaKey = ago(msg.ts) + "|" + std::to_string(msg.hops) + "|" + std::to_string(msg.paths.size()) + "|" + std::to_string((int)msg.status) +
                             "|" + std::to_string(msg.heard.size()) + "|" + (msg.hasSnr ? std::to_string(snrBars(msg.snr)) : "-") +
                             (msg.mine && c->isChannel && msg.heard.empty() && P->nowMs() - msg.ts > 30000 ? "|late" : "");
-      size_t sig = std::hash<std::string>{}(curConv + "\x01" + msg.who + "\x01" + msg.text + "\x01" + metaKey + (msg.mine ? "\x01m" : "") + std::to_string(T.chipOn)) | 1;  // T.chipOn: the day/night theme
+      size_t sig = std::hash<std::string>{}(curConv + "\x01" + msg.who + "\x01" + msg.text + "\x01" + metaKey + (msg.mine ? "\x01m" : "") + std::to_string(T.chipOn) + "f" + std::to_string(M->cfg.chatFont)) | 1;  // T.chipOn: the day/night theme
       if (w.sig == sig && !lv_obj_has_flag(w.wrap, LV_OBJ_FLAG_HIDDEN)) continue;
       w.sig = sig;
       rowsChanged = true;
@@ -1812,6 +1816,7 @@ static void renderChats() {
       lv_obj_align(w.box, msg.mine ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT, 0, 0);
       lv_label_set_text(w.who, msg.mine ? "You" : (msg.who.empty() ? "?" : displayName(msg.who).c_str()));
       lv_obj_set_style_text_color(w.who, lv_color_hex(msg.mine ? C_DIM : avatarColor(msg.who)), 0);
+      lv_obj_set_style_text_font(w.text, M->cfg.chatFont == 14 ? F14 : M->cfg.chatFont == 18 ? F18 : F16, 0);
       lv_label_set_text(w.text, st::displayText(msg.text).c_str());
       std::string meta = ago(msg.ts);
       if (!msg.mine) {
