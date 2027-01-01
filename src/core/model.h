@@ -134,6 +134,7 @@ struct Settings {
   bool mentionMyNodes = true;
   int idleMin = 5;                // minutes untouched before going back to the map and dimming (0 = never)
   std::string dimMode = "auto";  // when idle: auto (at night) | always | off
+  int chatFont = 16;             // size of message text on MESH: 14 small | 16 normal | 18 large (issue #50)
   bool feedFolded = false;       // the map's live traffic panel folded down to one line
   std::string theme = "auto";    // auto (day after sunrise) | dark | day
   bool radioOn = false;          // connect to a MeshCore companion radio over Bluetooth
