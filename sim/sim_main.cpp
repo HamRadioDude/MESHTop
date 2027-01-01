@@ -315,6 +315,9 @@ class SimPlatform : public st::Platform {
   }
   // the same steps as the panel's applySettings for a data source switch
   void setDimMode(const std::string &mode) override { model.cfg.dimMode = mode; }
+  int simBright = 100;
+  int brightness() override { return simBright; }
+  void setBrightness(int pct) override { simBright = pct < 10 ? 10 : pct > 100 ? 100 : pct; }
   void setDataSource(const std::string &mode) override {
     bool was = model.cfg.radioOnly();
     model.cfg.useCoreScope = mode != "radio";
@@ -461,6 +464,16 @@ static std::vector<uint8_t> rxLogFrame(const uint8_t key[16], uint32_t ts, const
   return f;
 }
 
+// Click the button whose label is exactly `text` (the first one found). False if there is none.
+static bool clickButton(lv_obj_t *o, const char *text) {
+  if (lv_obj_check_type(o, &lv_label_class) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) && !strcmp(lv_label_get_text(o), text)) {
+    lv_obj_send_event(lv_obj_get_parent(o), LV_EVENT_CLICKED, nullptr);
+    return true;
+  }
+  for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++)
+    if (clickButton(lv_obj_get_child(o, i), text)) return true;
+  return false;
+}
 // Is there a label on screen whose text contains `part`? (a button's text is its child label)
 static bool onScreen(lv_obj_t *o, const char *part) {
   if (lv_obj_check_type(o, &lv_label_class) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) && strstr(lv_label_get_text(o), part)) return true;
@@ -1346,6 +1359,46 @@ int main(int argc, char **argv) {
     ui::tidyForScreenshot();
     check(model.cfg.dimMode == "off", "the screen can be set never to dim");
     plat.setDimMode("auto");
+  }
+  {  // ---- STATUS > Screen: brightness and chat text size on the panel (issues #51 and #50)
+    ui::showScreenByName("status");
+    run(300);
+    ui::showScreenCard();
+    run(300);
+    bool shown = onScreen(lv_layer_top(), "Brightness") || onScreen(lv_screen_active(), "Brightness");
+    lv_obj_t *root = onScreen(lv_layer_top(), "Brightness") ? lv_layer_top() : lv_screen_active();
+    // narrow down to the card itself, so "Normal" is its button and not one on another screen
+    for (bool deeper = true; deeper;) {
+      deeper = false;
+      for (uint32_t i = 0; i < lv_obj_get_child_count(root); i++)
+        if (onScreen(lv_obj_get_child(root, i), "Chat text size")) {
+          root = lv_obj_get_child(root, i);
+          deeper = lv_obj_get_child_count(root) > 0 && !lv_obj_check_type(root, &lv_label_class);
+          break;
+        }
+      if (deeper && onScreen(root, "Chat text size") && onScreen(root, "Brightness")) {
+        bool both = false;
+        for (uint32_t i = 0; i < lv_obj_get_child_count(root); i++)
+          if (onScreen(lv_obj_get_child(root, i), "Chat text size") && onScreen(lv_obj_get_child(root, i), "Brightness")) both = true;
+        if (!both) deeper = false;  // this is the card: its rows hold one each
+      }
+    }
+    bool down = clickButton(root, LV_SYMBOL_MINUS) && clickButton(root, LV_SYMBOL_MINUS);
+    run(100);
+    bool b80 = plat.simBright == 80 && onScreen(root, "80%");
+    for (int i = 0; i < 12; i++) clickButton(root, LV_SYMBOL_MINUS);
+    bool floor = plat.simBright == 10;  // never darker than 10 %: the screen must stay readable
+    for (int i = 0; i < 12; i++) clickButton(root, LV_SYMBOL_PLUS);
+    bool top = plat.simBright == 100;
+    bool large = clickButton(root, "Large") && model.cfg.chatFont == 18;
+    run(200);
+    shot("44-screen-card");
+    bool small = clickButton(root, "Small") && model.cfg.chatFont == 14;
+    clickButton(root, "Normal");
+    check(shown && down && b80 && floor && top, "brightness changes on the panel in steps, between 10% and 100%");
+    check(large && small && model.cfg.chatFont == 16, "chat text size changes on the panel: small, normal, large");
+    ui::closeChooser();
+    ui::tidyForScreenshot();
   }
   {  // ---- data source: my radio only
     ui::tidyForScreenshot();
